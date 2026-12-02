@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Raptor
+GenericName=Shoot 'em up
+Comment=Play Raptor: Call of the Shadows
+Exec=raptor
+Icon=raptor
+Terminal=false
+Categories=Game;ArcadeGame;
