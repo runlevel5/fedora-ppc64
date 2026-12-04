@@ -44,7 +44,7 @@ index 849b3ef2ee14..f44056e3491d 100644
      -ffp-contract=off
      -fstrict-aliasing
 diff --git a/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp b/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
-index 78fc83c2919e..5a4c53653db1 100644
+index 78fc83c2919e..ee9688429ed8 100644
 --- a/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
 +++ b/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
 @@ -975,6 +975,15 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
@@ -56,7 +56,7 @@ index 78fc83c2919e..5a4c53653db1 100644
 +    // web and network process profiles are lost inside the sandbox.
 +    if (const char* profileFile = g_getenv("LLVM_PROFILE_FILE")) {
 +        auto profileDir = FileSystem::parentPath(FileSystem::stringFromFileSystemRepresentation(profileFile));
-+        bindIfExists(sandboxArgs, profileDir.utf8().data(), BindFlags::ReadWrite);
++        bindIfExists(sandboxArgs, makeUTF8CString(profileDir), BindFlags::ReadWrite);
 +    }
 +#endif
 +
