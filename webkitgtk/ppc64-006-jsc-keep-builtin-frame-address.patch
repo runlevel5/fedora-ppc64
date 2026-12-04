@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Thu, 3 Dec 2026 03:01:43 +1100
+Subject: [PATCH] Revert "[JSC] Remove USE_BUILTIN_FRAME_ADDRESS, as it should
+ be always enabled on JIT platforms"
+
+This reverts commit 2a8926009f45 (318429@main).
+
+JIT operations find their caller's CallFrame with __builtin_frame_address(1).
+That only works where a C function's frame record is the JIT frame pointer
+chain. On PowerPC 64-bit ELFv2 it is the stack pointer back chain (r1), which
+JIT code does not maintain as a CallFrame, so the port needs the previous
+fallback: vm.topCallFrame, and the instance's temporary call frame for
+WebAssembly operations.
+---
+ Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp       |  4 ++--
+ Source/JavaScriptCore/interpreter/CallFrame.h       |  8 ++++++++
+ Source/JavaScriptCore/interpreter/FrameTracers.h    |  4 +++-
+ Source/JavaScriptCore/jit/AssemblyHelpers.cpp       |  3 +++
+ Source/JavaScriptCore/jit/AssemblyHelpers.h         |  2 +-
+ Source/JavaScriptCore/jit/JITOperations.cpp         |  2 ++
+ Source/JavaScriptCore/llint/InPlaceInterpreter.asm  | 13 +++++++++++++
+ Source/JavaScriptCore/wasm/WasmOMGIRGenerator.cpp   |  8 +++++++-
+ .../JavaScriptCore/wasm/js/JSWebAssemblyInstance.h  |  8 ++++++++
+ Source/WTF/wtf/PlatformUse.h                        |  6 ++++++
+ 10 files changed, 53 insertions(+), 5 deletions(-)
+
+diff --git a/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp b/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp
+index 8759ad7aa882..01a49b8188af 100644
+--- a/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp
++++ b/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp
+@@ -27793,7 +27793,7 @@ IGNORE_CLANG_WARNINGS_END
+         m_out.store32(
+             m_out.constInt32(callSiteIndex.bits()),
+             highWordFor(CallFrameSlot::argumentCountIncludingThis));
+-#if ASSERT_ENABLED
++#if !USE(BUILTIN_FRAME_ADDRESS) || ASSERT_ENABLED
+         m_out.storePtr(m_callFrame, m_out.absolute(&vm().topCallFrame));
+ #endif
+     }
+@@ -27857,7 +27857,7 @@ IGNORE_CLANG_WARNINGS_END
+             exception = m_out.load64(m_vmValue, m_heaps.VM_exception);
+ 
+         if (Options::useExceptionFuzz()) {
+-#if ASSERT_ENABLED
++#if !USE(BUILTIN_FRAME_ADDRESS) || ASSERT_ENABLED
+             m_out.storePtr(m_callFrame, m_out.absolute(&vm().topCallFrame));
+ #endif
+             m_out.call(Void, m_out.operation(operationExceptionFuzz), weakPointer(globalObject));
+diff --git a/Source/JavaScriptCore/interpreter/CallFrame.h b/Source/JavaScriptCore/interpreter/CallFrame.h
+index 58e8ff60c59e..ab0c845f8801 100644
+--- a/Source/JavaScriptCore/interpreter/CallFrame.h
++++ b/Source/JavaScriptCore/interpreter/CallFrame.h
+@@ -376,6 +376,7 @@ using JSInstruction = BaseInstruction<JSOpcodeTraits>;
+ 
+ NODELETE JS_EXPORT_PRIVATE bool isFromJSCode(void* returnAddress);
+ 
++#if USE(BUILTIN_FRAME_ADDRESS)
+ #if OS(WINDOWS) && CPU(X86_64)
+ // On Windows x86_64, __builtin_frame_address(1) doesn't work, it returns __builtin_frame_address(0)
+ // We can't use __builtin_frame_address(0) either, as on Windows it points at the space after
+@@ -402,8 +403,15 @@ NODELETE JS_EXPORT_PRIVATE bool isFromJSCode(void* returnAddress);
+         std::bit_cast<JSC::CallFrame*>(__builtin_frame_address(1)); \
+     })
+ #endif // !OS(WINDOWS) || !CPU(X86_64)
++#else
++#define DECLARE_CALL_FRAME(vm) ((vm).topCallFrame)
++#endif
+ 
++#if USE(BUILTIN_FRAME_ADDRESS)
+ #define DECLARE_WASM_CALL_FRAME(instance) DECLARE_CALL_FRAME(instance->vm())
++#else
++#define DECLARE_WASM_CALL_FRAME(instance) ((instance)->temporaryCallFrame())
++#endif
+ 
+ // FIXME (see rdar://72897291): Work around a Clang bug where __builtin_return_address()
+ // sometimes gives us a signed pointer, and sometimes does not.
+diff --git a/Source/JavaScriptCore/interpreter/FrameTracers.h b/Source/JavaScriptCore/interpreter/FrameTracers.h
+index 624b56822509..bee46f034ee9 100644
+--- a/Source/JavaScriptCore/interpreter/FrameTracers.h
++++ b/Source/JavaScriptCore/interpreter/FrameTracers.h
+@@ -147,11 +147,13 @@ public:
+         ASSERT(callFrame);
+         ASSERT(reinterpret_cast<void*>(callFrame) < reinterpret_cast<void*>(vm.topEntryFrame));
+         assertStackPointerIsAligned();
+-        // If ASSERT_ENABLED, prepareCallOperation() will put the frame pointer into vm.topCallFrame.
++#if USE(BUILTIN_FRAME_ADDRESS)
++        // If ASSERT_ENABLED and USE(BUILTIN_FRAME_ADDRESS), prepareCallOperation() will put the frame pointer into vm.topCallFrame.
+         // We can ensure here that a call to prepareCallOperation() (or its equivalent) is not missing by comparing vm.topCallFrame to
+         // the result of __builtin_frame_address which is passed in as callFrame.
+         ASSERT(vm.topCallFrame == callFrame);
+         vm.topCallFrame = callFrame;
++#endif
+     }
+ 
+ #if ASSERT_ENABLED
+diff --git a/Source/JavaScriptCore/jit/AssemblyHelpers.cpp b/Source/JavaScriptCore/jit/AssemblyHelpers.cpp
+index d47b58f7ca5c..d1e750689fff 100644
+--- a/Source/JavaScriptCore/jit/AssemblyHelpers.cpp
++++ b/Source/JavaScriptCore/jit/AssemblyHelpers.cpp
+@@ -1531,6 +1531,9 @@ void AssemblyHelpers::storeWasmContextInstance(GPRReg src)
+ void AssemblyHelpers::prepareWasmCallOperation(GPRReg instanceGPR)
+ {
+     UNUSED_PARAM(instanceGPR);
++#if !USE(BUILTIN_FRAME_ADDRESS) || ASSERT_ENABLED
++    storePtr(GPRInfo::callFrameRegister, Address(instanceGPR, JSWebAssemblyInstance::offsetOfTemporaryCallFrame()));
++#endif
+ }
+ 
+ #endif // ENABLE(WEBASSEMBLY)
+diff --git a/Source/JavaScriptCore/jit/AssemblyHelpers.h b/Source/JavaScriptCore/jit/AssemblyHelpers.h
+index b08999c563df..c2b6398bc776 100644
+--- a/Source/JavaScriptCore/jit/AssemblyHelpers.h
++++ b/Source/JavaScriptCore/jit/AssemblyHelpers.h
+@@ -78,7 +78,7 @@ public:
+     void prepareCallOperation(VM& vm)
+     {
+         UNUSED_PARAM(vm);
+-#if ASSERT_ENABLED
++#if !USE(BUILTIN_FRAME_ADDRESS) || ASSERT_ENABLED
+         storePtr(GPRInfo::callFrameRegister, &vm.topCallFrame);
+ #endif
+     }
+diff --git a/Source/JavaScriptCore/jit/JITOperations.cpp b/Source/JavaScriptCore/jit/JITOperations.cpp
+index a2771dc8219f..a184ddc8ff9d 100644
+--- a/Source/JavaScriptCore/jit/JITOperations.cpp
++++ b/Source/JavaScriptCore/jit/JITOperations.cpp
+@@ -105,11 +105,13 @@ ALWAYS_INLINE ICSlowPathCallFrameTracer::ICSlowPathCallFrameTracer(VM& vm, CallF
+     ASSERT(callFrame);
+     ASSERT(reinterpret_cast<void*>(callFrame) < reinterpret_cast<void*>(vm.topEntryFrame));
+     assertStackPointerIsAligned();
++#if USE(BUILTIN_FRAME_ADDRESS)
+     // If ASSERT_ENABLED and USE(BUILTIN_FRAME_ADDRESS), prepareCallOperation() will put the frame pointer into vm.topCallFrame.
+     // We can ensure here that a call to prepareCallOperation() (or its equivalent) is not missing by comparing vm.topCallFrame to
+     // the result of __builtin_frame_address which is passed in as callFrame.
+     ASSERT(vm.topCallFrame == callFrame);
+     vm.topCallFrame = callFrame;
++#endif
+     callFrame->setCallSiteIndex(propertyCache->callSiteIndex);
+ }
+ 
+diff --git a/Source/JavaScriptCore/llint/InPlaceInterpreter.asm b/Source/JavaScriptCore/llint/InPlaceInterpreter.asm
+index 11ea69459f51..5b749c969493 100644
+--- a/Source/JavaScriptCore/llint/InPlaceInterpreter.asm
++++ b/Source/JavaScriptCore/llint/InPlaceInterpreter.asm
+@@ -1085,6 +1085,11 @@ end
+     loadp JSWebAssemblyInstance::m_vm[wasmInstance], a0
+     copyCalleeSavesToVMEntryFrameCalleeSavesBuffer(a0, a1)
+ 
++# Should be (not USE_BUILTIN_FRAME_ADDRESS) but need to keep down the size of LLIntAssembly.h
++if ASSERT_ENABLED
++    storep cfr, JSWebAssemblyInstance::m_temporaryCallFrame[wasmInstance]
++end
++
+     move wasmInstance, a0
+     call _operationWasmUnwind
+     jumpToException()
+@@ -1160,6 +1165,10 @@ op(wasm_to_js_wrapper_entry, macro()
+         end
+     end)
+ 
++if ASSERT_ENABLED
++    storep cfr, JSWebAssemblyInstance::m_temporaryCallFrame[wasmInstance]
++end
++
+     move wasmInstance, a0
+     move ws0, a1
+     cCall2(_operationGetWasmCalleeStackSize)
+@@ -1236,6 +1245,10 @@ op(wasm_to_js_wrapper_entry, macro()
+     loadp JSWebAssemblyInstance::m_vm[wasmInstance], a0
+     copyCalleeSavesToVMEntryFrameCalleeSavesBuffer(a0, a1)
+ 
++if ASSERT_ENABLED
++    storep cfr, JSWebAssemblyInstance::m_temporaryCallFrame[wasmInstance]
++end
++
+     move wasmInstance, a0
+     call _operationWasmUnwind
+     jumpToException()
+diff --git a/Source/JavaScriptCore/wasm/WasmOMGIRGenerator.cpp b/Source/JavaScriptCore/wasm/WasmOMGIRGenerator.cpp
+index f53bc6d5f848..5740dba358e7 100644
+--- a/Source/JavaScriptCore/wasm/WasmOMGIRGenerator.cpp
++++ b/Source/JavaScriptCore/wasm/WasmOMGIRGenerator.cpp
+@@ -929,8 +929,14 @@ public:
+     }
+ 
+ private:
+-    NODELETE void emitPrepareWasmOperation(BasicBlock*)
++    NODELETE void emitPrepareWasmOperation(BasicBlock* block)
+     {
++#if !USE(BUILTIN_FRAME_ADDRESS) || ASSERT_ENABLED
++        // Prepare wasm operation calls.
++        block->appendNew<B3::MemoryValue>(m_proc, B3::Store, origin(), framePointer(), instanceValue(), safeCast<int32_t>(JSWebAssemblyInstance::offsetOfTemporaryCallFrame()));
++#else
++        UNUSED_PARAM(block);
++#endif
+     }
+ 
+     template<typename OperationType, typename ...Args>
+diff --git a/Source/JavaScriptCore/wasm/js/JSWebAssemblyInstance.h b/Source/JavaScriptCore/wasm/js/JSWebAssemblyInstance.h
+index 53873a664414..bd115393d6fa 100644
+--- a/Source/JavaScriptCore/wasm/js/JSWebAssemblyInstance.h
++++ b/Source/JavaScriptCore/wasm/js/JSWebAssemblyInstance.h
+@@ -322,6 +322,7 @@ public:
+ 
+     static constexpr ptrdiff_t offsetOfCachedTable0Buffer() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_cachedTable0Buffer); }
+     static constexpr ptrdiff_t offsetOfCachedTable0Length() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_cachedTable0Length); }
++    static constexpr ptrdiff_t offsetOfTemporaryCallFrame() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_temporaryCallFrame); }
+     static constexpr ptrdiff_t offsetOfBuiltinCalleeBits() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_builtinCalleeBits); }
+     using MemoryIsMemory64BitSet = WTF::BitSet<Wasm::maxMemories>;
+ #if CPU(REGISTER64)
+@@ -466,6 +467,12 @@ public:
+     const Wasm::Tag& tag(unsigned i) const { return *m_tags[i]; }
+     void setTag(unsigned, Ref<const Wasm::Tag>&&);
+ 
++    CallFrame* temporaryCallFrame() const { return m_temporaryCallFrame; }
++    void setTemporaryCallFrame(CallFrame* callFrame)
++    {
++        m_temporaryCallFrame = callFrame;
++    }
++
+     void* softStackLimit() const LIFETIME_BOUND { return m_stackMirror.softStackLimit(); }
+ 
+     void setFaultPC(Wasm::ExceptionType exception, void* pc)
+@@ -508,6 +515,7 @@ private:
+     uint64_t m_cachedMemory0Size { 0 }; // memory.size for memory 0, handled specially to avoid performance regressions
+ 
+     RefPtr<Wasm::Memory> m_wasmMemory;
++    CallFrame* m_temporaryCallFrame { nullptr };
+     Wasm::Global::Value* m_globals { nullptr };
+ 
+     using ConstantExpressionValueMap = HashMap<uint64_t, WriteBarrier<Unknown>>;
+diff --git a/Source/WTF/wtf/PlatformUse.h b/Source/WTF/wtf/PlatformUse.h
+index 9f5aece395b0..5e9499d0ccbb 100644
+--- a/Source/WTF/wtf/PlatformUse.h
++++ b/Source/WTF/wtf/PlatformUse.h
+@@ -144,6 +144,12 @@
+ #define USE_LARGE_TYPED_ARRAYS 0
+ #endif
+ 
++/* FIXME: This name should be more specific if it is only for use with CallFrame* */
++/* Use __builtin_frame_address(1) to get CallFrame* */
++#if CPU(ARM64) || CPU(X86_64)
++#define USE_BUILTIN_FRAME_ADDRESS 1
++#endif
++
+ #if OS(DARWIN) && CPU(ARM64) && HAVE(REMAP_JIT)
+ #define USE_EXECUTE_ONLY_JIT_WRITE_FUNCTION 1
+ #endif

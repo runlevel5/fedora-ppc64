@@ -15,18 +15,16 @@ DataViewData was used as an AbstractHeap payload through asQuadWord, but
 AbstractHeap keeps only the low 48 bits of a payload, which on big-endian
 drops byteSize and isSigned and so merges heaps that must stay apart. key()
 packs the fields into the low bits in a fixed order.
-
-Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
 ---
  Source/JavaScriptCore/dfg/DFGClobberize.h |  2 +-
  Source/JavaScriptCore/dfg/DFGNode.h       | 26 ++++++++++++++++-------
  2 files changed, 19 insertions(+), 9 deletions(-)
 
 diff --git a/Source/JavaScriptCore/dfg/DFGClobberize.h b/Source/JavaScriptCore/dfg/DFGClobberize.h
-index 847c764a7c17..e58f6daef598 100644
+index 3ef8e14370e9..35dd41ec27ec 100644
 --- a/Source/JavaScriptCore/dfg/DFGClobberize.h
 +++ b/Source/JavaScriptCore/dfg/DFGClobberize.h
-@@ -2659,7 +2659,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
+@@ -2722,7 +2722,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
              write(TypedArrayProperties);
          } else {
              LocationKind indexedPropertyLoc = indexedPropertyLocToOutOfBoundsSaneChain(indexedPropertyLocForResultType(node->result()));
@@ -36,7 +34,7 @@ index 847c764a7c17..e58f6daef598 100644
          return;
      }
 diff --git a/Source/JavaScriptCore/dfg/DFGNode.h b/Source/JavaScriptCore/dfg/DFGNode.h
-index d65063d72a90..438e1f3f31dd 100644
+index 71dbfe5a29f0..8a8502147d6e 100644
 --- a/Source/JavaScriptCore/dfg/DFGNode.h
 +++ b/Source/JavaScriptCore/dfg/DFGNode.h
 @@ -166,6 +166,18 @@ struct DataViewData {
@@ -58,7 +56,7 @@ index d65063d72a90..438e1f3f31dd 100644
  };
  static_assert(sizeof(DataViewData) == sizeof(uint64_t));
  
-@@ -3985,10 +3997,11 @@ private:
+@@ -3990,10 +4002,11 @@ private:
          {
              u.int64 = 0;
          }
@@ -72,7 +70,7 @@ index d65063d72a90..438e1f3f31dd 100644
          }
          OpInfoWrapper(uint64_t intValue)
          {
-@@ -4016,14 +4029,12 @@ private:
+@@ -4021,14 +4034,12 @@ private:
          }
          OpInfoWrapper& operator=(uint32_t int32)
          {
@@ -89,7 +87,7 @@ index d65063d72a90..438e1f3f31dd 100644
              return *this;
          }
          OpInfoWrapper& operator=(uint64_t int64)
-@@ -4076,7 +4087,7 @@ private:
+@@ -4081,7 +4092,7 @@ private:
              requires (IntegralOrEnum<T> && sizeof(T) <= 4)
          ALWAYS_INLINE T as() const
          {
@@ -98,7 +96,7 @@ index d65063d72a90..438e1f3f31dd 100644
          }
          template<typename T>
              requires (IntegralOrEnum<T> && sizeof(T) == 8)
-@@ -4099,7 +4110,6 @@ private:
+@@ -4104,7 +4115,6 @@ private:
          }
  
          union {

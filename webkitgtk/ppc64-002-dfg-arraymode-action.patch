@@ -11,40 +11,38 @@ ArrayMode(unsigned word) constructor, so the type lands in whichever byte of
 the packed word the host's byte order puts first, and the action is lost.
 Pass the action through, and delete the bare-type constructor so that this
 cannot recur.
-
-Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
 ---
  Source/JavaScriptCore/dfg/DFGArrayMode.cpp | 4 ++--
  Source/JavaScriptCore/dfg/DFGArrayMode.h   | 5 ++++-
  2 files changed, 6 insertions(+), 3 deletions(-)
 
 diff --git a/Source/JavaScriptCore/dfg/DFGArrayMode.cpp b/Source/JavaScriptCore/dfg/DFGArrayMode.cpp
-index 3d34454eac5b..8e2a42e8fe15 100644
+index d80092742221..4e30cbece908 100644
 --- a/Source/JavaScriptCore/dfg/DFGArrayMode.cpp
 +++ b/Source/JavaScriptCore/dfg/DFGArrayMode.cpp
-@@ -69,7 +69,7 @@ ArrayMode ArrayMode::fromObserved(const ConcurrentJSLocker& locker, ArrayProfile
-     ArrayModes observed = profile->observedArrayModes(locker);
+@@ -69,7 +69,7 @@ ArrayMode ArrayMode::fromObserved(ArrayProfile profile, Array::Action action, bo
+     ArrayModes observed = profile.observedArrayModes();
      switch (observed) {
      case 0:
 -        return ArrayMode(Array::Unprofiled);
 +        return ArrayMode(Array::Unprofiled, action);
      case asArrayModesIgnoringTypedArrays(NonArray):
-         if (action == Array::Write && !profile->mayInterceptIndexedAccesses(locker))
+         if (action == Array::Write && !profile.mayInterceptIndexedAccesses())
              return ArrayMode(Array::SelectUsingArguments, nonArray, Array::OutOfBounds, Array::Convert, action);
-@@ -158,7 +158,7 @@ ArrayMode ArrayMode::fromObserved(const ConcurrentJSLocker& locker, ArrayProfile
-             return ArrayMode(Array::Generic, nonArray, Array::AsIs, action).withProfile(locker, profile, makeSafe);
+@@ -158,7 +158,7 @@ ArrayMode ArrayMode::fromObserved(ArrayProfile profile, Array::Action action, bo
+             return ArrayMode(Array::Generic, nonArray, Array::AsIs, action).withProfile(profile, makeSafe);
  
-         if ((observed & asArrayModesIgnoringTypedArrays(NonArray)) && profile->mayInterceptIndexedAccesses(locker))
--            return ArrayMode(Array::SelectUsingPredictions).withSpeculationFromProfile(locker, profile, makeSafe);
-+            return ArrayMode(Array::SelectUsingPredictions, action).withSpeculationFromProfile(locker, profile, makeSafe);
+         if ((observed & asArrayModesIgnoringTypedArrays(NonArray)) && profile.mayInterceptIndexedAccesses())
+-            return ArrayMode(Array::SelectUsingPredictions).withSpeculationFromProfile(profile, makeSafe);
++            return ArrayMode(Array::SelectUsingPredictions, action).withSpeculationFromProfile(profile, makeSafe);
          
          Array::Type type;
          Array::Class arrayClass;
 diff --git a/Source/JavaScriptCore/dfg/DFGArrayMode.h b/Source/JavaScriptCore/dfg/DFGArrayMode.h
-index 45f4d92ce9f5..dbe3f8b992b2 100644
+index c422da5e4042..83979840b358 100644
 --- a/Source/JavaScriptCore/dfg/DFGArrayMode.h
 +++ b/Source/JavaScriptCore/dfg/DFGArrayMode.h
-@@ -431,7 +431,7 @@ public:
+@@ -435,7 +435,7 @@ public:
          case Array::String:
          case Array::DirectArguments:
          case Array::ScopedArguments:
@@ -53,7 +51,7 @@ index 45f4d92ce9f5..dbe3f8b992b2 100644
          default:
              return *this;
          }
-@@ -606,6 +606,9 @@ private:
+@@ -610,6 +610,9 @@ private:
      {
          u.asWord = word;
      }

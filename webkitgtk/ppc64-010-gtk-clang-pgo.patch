@@ -22,31 +22,15 @@ trained on Speedometer 2.1, JetStream 2, a canvas/CSS workload and a few
 sites, scores about 20% higher on Speedometer 2.1 and 6-11% higher on
 JetStream 2 than the plain clang release build.
 ---
- Source/ThirdParty/skia/CMakeLists.txt                    | 8 ++++++++
+ Source/ThirdParty/skia/CMakeLists.txt                    | 6 ++++++
  .../UIProcess/Launcher/glib/BubblewrapLauncher.cpp       | 9 +++++++++
- 2 files changed, 17 insertions(+)
+ 2 files changed, 15 insertions(+)
 
 diff --git a/Source/ThirdParty/skia/CMakeLists.txt b/Source/ThirdParty/skia/CMakeLists.txt
-index cdeef87a40af..65fd29be056b 100644
+index 849b3ef2ee14..f44056e3491d 100644
 --- a/Source/ThirdParty/skia/CMakeLists.txt
 +++ b/Source/ThirdParty/skia/CMakeLists.txt
-@@ -177,6 +177,7 @@ add_library(Skia STATIC
-     src/core/SkPath.cpp
-     src/core/SkPathBuilder.cpp
-     src/core/SkPathData.cpp
-+    src/core/SkPathDump.cpp
-     src/core/SkPathEffect.cpp
-     src/core/SkPathIter.cpp
-     src/core/SkPathMeasure.cpp
-@@ -238,6 +239,7 @@ add_library(Skia STATIC
-     src/core/SkStream.cpp
-     src/core/SkStrike.cpp
-     src/core/SkStrikeCache.cpp
-+    src/core/SkStrikeRef.cpp
-     src/core/SkStrikeSpec.cpp
-     src/core/SkString.cpp
-     src/core/SkStringUtils.cpp
-@@ -973,6 +975,12 @@ target_link_libraries(Skia PRIVATE
+@@ -975,6 +975,12 @@ target_link_libraries(Skia PRIVATE
      PNG::PNG
  )
  
@@ -60,10 +44,10 @@ index cdeef87a40af..65fd29be056b 100644
      -ffp-contract=off
      -fstrict-aliasing
 diff --git a/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp b/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
-index b77a76a4c57b..8cac705f5e9c 100644
+index 78fc83c2919e..5a4c53653db1 100644
 --- a/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
 +++ b/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
-@@ -990,6 +990,15 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
+@@ -975,6 +975,15 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
      }
  #endif
  
@@ -77,5 +61,5 @@ index b77a76a4c57b..8cac705f5e9c 100644
 +#endif
 +
      int seccompFd = setupSeccomp();
-     GUniquePtr<char> fdStr(g_strdup_printf("%d", seccompFd));
      g_subprocess_launcher_take_fd(launcher, seccompFd, seccompFd);
+     sandboxArgs.appendList<UTF8CString>({ "--seccomp"_s, makeUTF8CString(String::number(seccompFd)) });

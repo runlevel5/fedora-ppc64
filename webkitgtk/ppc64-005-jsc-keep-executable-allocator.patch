@@ -1,0 +1,2468 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Thu, 3 Dec 2026 01:48:03 +1100
+Subject: [PATCH] Revert "[libpas] Always use libpas allocator in
+ ExecutableAllocator"
+
+This reverts commit 6d626a42f354 (327965@main).
+
+That change made JSC's ExecutableAllocator depend on libpas's JIT heap and
+removed MetaAllocator. libpas is only built for x86_64 and ARM64, and not at
+all with 64 KB pages, which are the norm on PowerPC 64-bit Linux, so a JIT
+port there has no executable allocator left. Keep MetaAllocator as the
+fallback for targets without the libpas JIT heap.
+---
+ .../jit/ExecutableAllocator.cpp               | 163 ++-
+ .../JavaScriptCore/jit/ExecutableAllocator.h  |  14 +-
+ .../jit/ExecutableMemoryHandle.cpp            |   5 +-
+ .../jit/ExecutableMemoryHandle.h              |  20 +-
+ Source/WTF/wtf/CMakeLists.txt                 |   3 +
+ Source/WTF/wtf/MetaAllocator.cpp              | 506 +++++++++
+ Source/WTF/wtf/MetaAllocator.h                | 223 ++++
+ Source/WTF/wtf/MetaAllocatorHandle.h          | 109 ++
+ Source/WTF/wtf/PtrTag.h                       |   1 +
+ Source/bmalloc/bmalloc/BPlatform.h            |  12 +-
+ Source/bmalloc/bmalloc/bmalloc.cpp            |   6 +-
+ .../libpas/src/libpas/pas_mte_config.h        |   8 +-
+ Tools/TestWebKitAPI/CMakeLists.txt            |   1 +
+ .../TestWebKitAPI/Tests/WTF/MetaAllocator.cpp | 973 ++++++++++++++++++
+ 14 files changed, 2015 insertions(+), 29 deletions(-)
+ create mode 100644 Source/WTF/wtf/MetaAllocator.cpp
+ create mode 100644 Source/WTF/wtf/MetaAllocator.h
+ create mode 100644 Source/WTF/wtf/MetaAllocatorHandle.h
+ create mode 100644 Tools/TestWebKitAPI/Tests/WTF/MetaAllocator.cpp
+
+diff --git a/Source/JavaScriptCore/jit/ExecutableAllocator.cpp b/Source/JavaScriptCore/jit/ExecutableAllocator.cpp
+index a02e6bdfd16b..4a2b3d22e563 100644
+--- a/Source/JavaScriptCore/jit/ExecutableAllocator.cpp
++++ b/Source/JavaScriptCore/jit/ExecutableAllocator.cpp
+@@ -49,10 +49,14 @@
+ #include <wtf/WorkQueue.h>
+ #include <wtf/posix/POSIXExtras.h>
+ 
++#if ENABLE(LIBPAS_JIT_HEAP)
+ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+ #include <bmalloc/jit_heap.h>
+ #include <bmalloc/jit_heap_config.h>
+ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
++#else
++#include <wtf/MetaAllocator.h>
++#endif
+ 
+ #if HAVE(IOS_JIT_RESTRICTIONS) || HAVE(MAC_JIT_RESTRICTIONS)
+ #include <wtf/cocoa/Entitlements.h>
+@@ -82,7 +86,9 @@ NODELETE static inline constexpr size_t executablePageSize() { return CeilingOnP
+ static inline size_t executablePageSize() { return WTF::pageSize(); }
+ #endif
+ 
++#if ENABLE(LIBPAS_JIT_HEAP)
+ static constexpr size_t minimumPoolSizeForSegregatedHeap = 256 * MB;
++#endif
+ 
+ #if defined(FIXED_EXECUTABLE_MEMORY_POOL_SIZE_IN_MB) && FIXED_EXECUTABLE_MEMORY_POOL_SIZE_IN_MB > 0
+ static constexpr size_t fixedExecutableMemoryPoolSize = FIXED_EXECUTABLE_MEMORY_POOL_SIZE_IN_MB * MB;
+@@ -112,10 +118,12 @@ static_assert(fixedExecutableMemoryPoolSize <= MacroAssembler::nearJumpRange, "E
+ 
+ static constexpr double executablePoolReservationFraction = 0.25;
+ 
++#if ENABLE(LIBPAS_JIT_HEAP)
+ // This size is derived from jit_config's medium table size.
+ static constexpr size_t minimumExecutablePoolReservationSize = 256 * KB;
+ static_assert(fixedExecutableMemoryPoolSize * executablePoolReservationFraction >= minimumExecutablePoolReservationSize);
+ static_assert(fixedExecutableMemoryPoolSize < 4 * GB, "ExecutableMemoryHandle assumes it is less than 4GB");
++#endif
+ 
+ #if HAVE(KDEBUG_H)
+ // 325696c8-e7cc-11ee-9f4e-325096b39f47
+@@ -348,8 +356,10 @@ static ALWAYS_INLINE JITReservation initializeJITPageReservation()
+ 
+     if (Options::jitMemoryReservationSize()) {
+         reservation.size = Options::jitMemoryReservationSize();
++#if ENABLE(LIBPAS_JIT_HEAP)
+         if (reservation.size * executablePoolReservationFraction < minimumExecutablePoolReservationSize)
+             reservation.size += minimumExecutablePoolReservationSize;
++#endif
+     }
+     reservation.size = std::max(roundUpToMultipleOf(executablePageSize(), reservation.size), executablePageSize() * 2);
+ 
+@@ -357,8 +367,10 @@ static ALWAYS_INLINE JITReservation initializeJITPageReservation()
+     RELEASE_ASSERT(reservation.size <= MacroAssembler::nearJumpRange, "Executable pool size is too large for near jump/call without JUMP_ISLANDS");
+ #endif
+ 
++#if ENABLE(LIBPAS_JIT_HEAP)
+     if (reservation.size < minimumPoolSizeForSegregatedHeap)
+         jit_heap_runtime_config.max_segregated_object_size = 0;
++#endif
+ 
+     auto tryCreatePageReservation = [] (size_t reservationSize, void* hintAddress) {
+ #if OS(LINUX)
+@@ -520,6 +532,7 @@ public:
+ 
+     RefPtr<ExecutableMemoryHandle> allocate(size_t sizeInBytes)
+     {
++#if ENABLE(LIBPAS_JIT_HEAP)
+         Vector<void*, 0> randomAllocations;
+         if (Options::useRandomizingExecutableIslandAllocation()) [[unlikely]] {
+             // Let's fragment the executable memory agressively
+@@ -551,19 +564,49 @@ public:
+                 jit_heap_deallocate(randomAllocations[i]);
+         }
+         return result;
++#elif ENABLE(JUMP_ISLANDS)
++        Locker locker { getLock() };
++
++        unsigned start = 0;
++        if (Options::useRandomizingExecutableIslandAllocation()) [[unlikely]]
++            start = cryptographicallyRandomNumber<uint32_t>() % m_allocators.size();
++
++        unsigned i = start;
++        while (true) {
++            RegionAllocator& allocator = m_allocators[i];
++            if (RefPtr<ExecutableMemoryHandle> result = allocator.allocate(locker, sizeInBytes))
++                return result;
++            i = (i + 1) % m_allocators.size();
++            if (i == start)
++                break;
++        }
++        return nullptr;
++#else
++        return m_allocator.allocate(sizeInBytes);
++#endif
+     }
+ 
+     Lock& getLock() WTF_RETURNS_LOCK(m_lock) { return m_lock; }
+ 
++#if ENABLE(LIBPAS_JIT_HEAP)
+     NODELETE void shrinkBytesAllocated(size_t oldSizeInBytes, size_t newSizeInBytes)
+     {
+         m_bytesAllocated.fetch_add(newSizeInBytes - oldSizeInBytes, std::memory_order_relaxed);
+     }
++#endif
+ 
+     // Non atomic
+     NODELETE size_t bytesAllocated()
+     {
++#if ENABLE(LIBPAS_JIT_HEAP)
+         return m_bytesAllocated.load(std::memory_order_relaxed);
++#else
++        size_t result = 0;
++        forEachAllocator([&] (Allocator& allocator) {
++            result += allocator.bytesAllocated();
++        });
++        return result;
++#endif
+     }
+ 
+     NODELETE size_t bytesReserved() const
+@@ -574,11 +617,26 @@ public:
+     NODELETE size_t bytesAvailable()
+     {
+         size_t bytesReserved = this->bytesReserved();
++#if ENABLE(LIBPAS_JIT_HEAP)
+         size_t nonAvailableSize = static_cast<size_t>(bytesReserved * executablePoolReservationFraction);
+         if (nonAvailableSize < minimumExecutablePoolReservationSize)
+             return bytesReserved - minimumExecutablePoolReservationSize;
+         return bytesReserved - nonAvailableSize;
++#else
++        return static_cast<size_t>(bytesReserved * (1 - executablePoolReservationFraction));
++#endif
++    }
++
++#if !ENABLE(LIBPAS_JIT_HEAP)
++    size_t bytesCommitted()
++    {
++        size_t result = 0;
++        forEachAllocator([&] (Allocator& allocator) {
++            result += allocator.bytesCommitted();
++        });
++        return result;
+     }
++#endif
+ 
+     bool isInAllocatedMemory(const AbstractLocker& locker, void* address)
+     {
+@@ -591,6 +649,15 @@ public:
+ #endif
+     }
+ 
++#if ENABLE(META_ALLOCATOR_PROFILE)
++    void dumpProfile()
++    {
++        forEachAllocator([&] (Allocator& allocator) {
++            allocator.dumpProfile();
++        });
++    }
++#endif
++
+ #if ENABLE(MPROTECT_RX_TO_RWX)
+     static std::pair<size_t, size_t> pageRangeForWrittenRegion(const void* start, size_t sizeInBytes, size_t pageSize)
+     {
+@@ -646,6 +713,22 @@ public:
+     }
+ #endif
+ 
++#if !ENABLE(LIBPAS_JIT_HEAP)
++    MetaAllocator::Statistics currentStatistics()
++    {
++        Locker locker { getLock() };
++        MetaAllocator::Statistics result { 0, 0, 0 };
++        forEachAllocator([&] (Allocator& allocator) {
++            auto allocatorStats = allocator.currentStatistics(locker);
++            result.bytesAllocated += allocatorStats.bytesAllocated;
++            result.bytesReserved += allocatorStats.bytesReserved;
++            result.bytesCommitted += allocatorStats.bytesCommitted;
++        });
++        return result;
++    }
++#endif // !ENABLE(LIBPAS_JIT_HEAP)
++
++#if ENABLE(LIBPAS_JIT_HEAP)
+     void handleWillBeReleased(ExecutableMemoryHandle& handle, size_t sizeInBytes)
+     {
+         m_bytesAllocated.fetch_sub(sizeInBytes, std::memory_order_relaxed);
+@@ -659,6 +742,7 @@ public:
+         UNUSED_PARAM(handle);
+ #endif // ENABLE(JUMP_ISLANDS) -> so end of !ENABLE(JUMP_ISLANDS)
+     }
++#endif // ENABLE(LIBPAS_JIT_HEAP)
+ 
+ #if ENABLE(JUMP_ISLANDS)
+     void handleWillBeReleased(const Locker<Lock>& locker, ExecutableMemoryHandle& handle)
+@@ -785,13 +869,27 @@ private:
+ #endif // ENABLE(JUMP_ISLANDS)
+ 
+ private:
+-    class Allocator {
++    class Allocator
++#if !ENABLE(LIBPAS_JIT_HEAP)
++        : public MetaAllocator
++#endif
++    {
++#if !ENABLE(LIBPAS_JIT_HEAP)
++        using Base = MetaAllocator;
++#endif
+     public:
+         Allocator(FixedVMPoolExecutableAllocator& allocator)
+-            : m_fixedAllocator(allocator)
++#if !ENABLE(LIBPAS_JIT_HEAP)
++            : Base(allocator.getLock(), jitAllocationGranule, executablePageSize()) // round up all allocations to 32 bytes
++            ,
++#else
++            :
++#endif
++            m_fixedAllocator(allocator)
+         {
+         }
+ 
++#if ENABLE(LIBPAS_JIT_HEAP)
+         void addFreshFreeSpace(void* start, size_t sizeInBytes)
+         {
+             RELEASE_ASSERT(!m_start);
+@@ -806,10 +904,31 @@ private:
+             uintptr_t addressAsInt = reinterpret_cast<uintptr_t>(address);
+             return addressAsInt >= m_start && addressAsInt < m_end;
+         }
++#endif // ENABLE(LIBPAS_JIT_HEAP)
++
++#if !ENABLE(LIBPAS_JIT_HEAP)
++        FreeSpacePtr allocateNewSpace(size_t&) override
++        {
++            // We're operating in a fixed pool, so new allocation is always prohibited.
++            return nullptr;
++        }
++
++        void notifyNeedPage(void* page, size_t count) override
++        {
++            m_fixedAllocator.m_reservation.commit(page, executablePageSize() * count);
++        }
++
++        void notifyPageIsFree(void* page, size_t count) override
++        {
++            m_fixedAllocator.m_reservation.decommit(page, executablePageSize() * count);
++        }
++#endif // !ENABLE(LIBPAS_JIT_HEAP)
+ 
+         FixedVMPoolExecutableAllocator& m_fixedAllocator;
++#if ENABLE(LIBPAS_JIT_HEAP)
+         uintptr_t m_start { 0 };
+         uintptr_t m_end { 0 };
++#endif // ENABLE(LIBPAS_JIT_HEAP)
+     };
+ 
+ #if ENABLE(JUMP_ISLANDS)
+@@ -857,6 +976,15 @@ private:
+             return islandsPerPage;
+         }
+ 
++#if !ENABLE(LIBPAS_JIT_HEAP)
++        void release(const Locker<Lock>& locker, MetaAllocatorHandle& handle) final
++        {
++            AssemblyCommentRegistry::singleton().unregisterCodeRange(handle.start().untaggedPtr(), handle.end().untaggedPtr());
++            m_fixedAllocator.handleWillBeReleased(locker, handle);
++            Base::release(locker, handle);
++        }
++#endif
++
+         void* allocateIsland()
+         {
+             uintptr_t end = this->end();
+@@ -980,7 +1108,9 @@ private:
+ #endif
+ 
+     size_t m_bytesReserved { 0 };
++#if ENABLE(LIBPAS_JIT_HEAP)
+     std::atomic<size_t> m_bytesAllocated { 0 };
++#endif
+ };
+ 
+ #if ENABLE(JUMP_ISLANDS)
+@@ -1037,7 +1167,12 @@ RefPtr<ExecutableMemoryHandle> ExecutableAllocator::allocate(size_t sizeInBytes,
+     FixedVMPoolExecutableAllocator* allocator = g_jscConfig.fixedVMPoolExecutableAllocator;
+     if (!allocator)
+         return Base::allocate(sizeInBytes, effort);
+-    dataLogLnIf(Options::logExecutableAllocation(), "Allocating ", sizeInBytes, " bytes of executable memory with ", allocator->bytesAllocated(), " bytes allocated and ", allocator->bytesReserved(), " bytes reserved.");
++#if !ENABLE(LIBPAS_JIT_HEAP)
++    if (Options::logExecutableAllocation()) {
++        MetaAllocator::Statistics stats = allocator->currentStatistics();
++        dataLog("Allocating ", sizeInBytes, " bytes of executable memory with ", stats.bytesAllocated, " bytes allocated, ", stats.bytesReserved, " bytes reserved, and ", stats.bytesCommitted, " committed.\n");
++    }
++#endif
+ 
+     if (effort != JITCompilationCanFail && Options::reportMustSucceedExecutableAllocations()) {
+         dataLog("Allocating ", sizeInBytes, " bytes of executable memory with JITCompilationMustSucceed.\n");
+@@ -1053,7 +1188,8 @@ RefPtr<ExecutableMemoryHandle> ExecutableAllocator::allocate(size_t sizeInBytes,
+         size_t bytesAllocated = allocator->bytesAllocated() + sizeInBytes;
+         size_t bytesAvailable = allocator->bytesAvailable();
+         if (bytesAllocated > bytesAvailable) {
+-            dataLogLnIf(Options::logExecutableAllocation(), "Allocation failed because bytes allocated ", bytesAllocated,  " > ", bytesAvailable, " bytes available.");
++            if (Options::logExecutableAllocation())
++                dataLog("Allocation failed because bytes allocated ", bytesAllocated,  " > ", bytesAvailable, " bytes available.\n");
+             return nullptr;
+         }
+     }
+@@ -1094,8 +1230,25 @@ Lock& ExecutableAllocator::getLock() const
+ 
+ size_t ExecutableAllocator::committedByteCount()
+ {
++#if ENABLE(LIBPAS_JIT_HEAP)
+     return Base::committedByteCount();
++#else // ENABLE(LIBPAS_JIT_HEAP) -> so start of !ENABLE(LIBPAS_JIT_HEAP)
++    FixedVMPoolExecutableAllocator* allocator = g_jscConfig.fixedVMPoolExecutableAllocator;
++    if (!allocator)
++        return Base::committedByteCount();
++    return allocator->bytesCommitted();
++#endif // ENABLE(LIBPAS_JIT_HEAP) -> so end of !ENABLE(LIBPAS_JIT_HEAP)
++}
++
++#if ENABLE(META_ALLOCATOR_PROFILE)
++void ExecutableAllocator::dumpProfile()
++{
++    FixedVMPoolExecutableAllocator* allocator = g_jscConfig.fixedVMPoolExecutableAllocator;
++    if (!allocator)
++        return;
++    allocator->dumpProfile();
+ }
++#endif
+ 
+ #if ENABLE(JUMP_ISLANDS)
+ void* ExecutableAllocator::getJumpIslandToUsingJITMemcpy(void* from, void* newDestination)
+@@ -1243,6 +1396,7 @@ void* performJITMemcpyWithMProtect(void *dst, const void *src, size_t n)
+ }
+ #endif
+ 
++#if ENABLE(LIBPAS_JIT_HEAP) && ENABLE(JIT)
+ RefPtr<ExecutableMemoryHandle> ExecutableMemoryHandle::createImpl(size_t sizeInBytes)
+ {
+     void* key = jit_heap_try_allocate(sizeInBytes);
+@@ -1275,6 +1429,7 @@ void ExecutableMemoryHandle::shrink(size_t newSizeInBytes)
+         allocator->shrinkBytesAllocated(oldSizeInBytes, sizeInBytes());
+     }
+ }
++#endif // ENABLE(LIBPAS_JIT_HEAP) && ENABLE(JIT)
+ 
+ } // namespace JSC
+ 
+diff --git a/Source/JavaScriptCore/jit/ExecutableAllocator.h b/Source/JavaScriptCore/jit/ExecutableAllocator.h
+index 75c193d46bba..1e583a208de6 100644
+--- a/Source/JavaScriptCore/jit/ExecutableAllocator.h
++++ b/Source/JavaScriptCore/jit/ExecutableAllocator.h
+@@ -40,6 +40,10 @@
+ #include <wtf/Lock.h>
+ #include <wtf/TZoneMalloc.h>
+ 
++#if !ENABLE(LIBPAS_JIT_HEAP)
++#include <wtf/MetaAllocator.h>
++#endif
++
+ #if OS(DARWIN)
+ #include <libkern/OSCacheControl.h>
+ #include <sys/mman.h>
+@@ -65,6 +69,8 @@ public:
+ 
+     NODELETE static double memoryPressureMultiplier(size_t) { return 1.0; }
+ 
++    static void dumpProfile() { }
++
+     RefPtr<ExecutableMemoryHandle> allocate(size_t, JITCompilationEffort) { return nullptr; }
+ 
+     NODELETE static void disableJIT() { };
+@@ -328,7 +334,13 @@ public:
+     static bool underMemoryPressure();
+     
+     static double memoryPressureMultiplier(size_t addedMemoryUsage);
+-
++    
++#if ENABLE(META_ALLOCATOR_PROFILE)
++    static void dumpProfile();
++#else
++    static void dumpProfile() { }
++#endif
++    
+     JS_EXPORT_PRIVATE static void disableJIT();
+ 
+     RefPtr<ExecutableMemoryHandle> allocate(size_t sizeInBytes, JITCompilationEffort);
+diff --git a/Source/JavaScriptCore/jit/ExecutableMemoryHandle.cpp b/Source/JavaScriptCore/jit/ExecutableMemoryHandle.cpp
+index 324384b045e4..1e45b72080f0 100644
+--- a/Source/JavaScriptCore/jit/ExecutableMemoryHandle.cpp
++++ b/Source/JavaScriptCore/jit/ExecutableMemoryHandle.cpp
+@@ -28,11 +28,8 @@
+ 
+ namespace JSC {
+ 
++#if ENABLE(LIBPAS_JIT_HEAP) && ENABLE(JIT)
+ DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(ExecutableMemoryHandle);
+-
+-#if !ENABLE(JIT)
+-// Without the JIT a handle is never created, but MacroAssemblerCodeRef still needs the destructor to link.
+-ExecutableMemoryHandle::~ExecutableMemoryHandle() = default;
+ #endif
+ 
+ } // namespace JSC
+diff --git a/Source/JavaScriptCore/jit/ExecutableMemoryHandle.h b/Source/JavaScriptCore/jit/ExecutableMemoryHandle.h
+index 0e081c69a0be..86cf414a8c32 100644
+--- a/Source/JavaScriptCore/jit/ExecutableMemoryHandle.h
++++ b/Source/JavaScriptCore/jit/ExecutableMemoryHandle.h
+@@ -26,12 +26,24 @@
+ #pragma once
+ 
+ #include <JavaScriptCore/JSExportMacros.h>
++#include <bmalloc/BPlatform.h>
+ #include <wtf/CodePtr.h>
+ #include <wtf/RawPointer.h>
++
++#if BENABLE(LIBPAS) && (OS(DARWIN) || OS(LINUX) || OS(WINDOWS))
++#define ENABLE_LIBPAS_JIT_HEAP 1
++#endif
++
++#if ENABLE(LIBPAS_JIT_HEAP) && ENABLE(JIT)
++#include <wtf/CodePtr.h>
+ #include <wtf/ThreadSafeRefCounted.h>
++#else
++#include <wtf/MetaAllocatorHandle.h>
++#endif
+ 
+ namespace JSC {
+ 
++#if ENABLE(LIBPAS_JIT_HEAP) && ENABLE(JIT)
+ DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(ExecutableMemoryHandle);
+ class ExecutableMemoryHandle : public ThreadSafeRefCounted<ExecutableMemoryHandle> {
+     WTF_DEPRECATED_MAKE_FAST_COMPACT_ALLOCATED_WITH_HEAP_IDENTIFIER(ExecutableMemoryHandle, ExecutableMemoryHandle);
+@@ -39,11 +51,9 @@ class ExecutableMemoryHandle : public ThreadSafeRefCounted<ExecutableMemoryHandl
+ public:
+     using MemoryPtr = CodePtr<WTF::HandleMemoryPtrTag>;
+ 
+-#if ENABLE(JIT)
+     // Don't call this directly - for proper accounting it's necessary to call
+     // ExecutableAllocator::allocate().
+     JS_EXPORT_PRIVATE static RefPtr<ExecutableMemoryHandle> createImpl(size_t sizeInBytes);
+-#endif
+ 
+     JS_EXPORT_PRIVATE ~ExecutableMemoryHandle();
+ 
+@@ -81,9 +91,7 @@ public:
+         return containsIntegerAddress(reinterpret_cast<uintptr_t>(address));
+     }
+ 
+-#if ENABLE(JIT)
+     JS_EXPORT_PRIVATE void shrink(size_t newSizeInBytes);
+-#endif
+ 
+     void* key() const
+     {
+@@ -106,5 +114,9 @@ private:
+     unsigned m_sizeInBytes;
+     MemoryPtr m_start;
+ };
++#else // not (ENABLE(LIBPAS_JIT_HEAP) && ENABLE(JIT))
++typedef WTF::MetaAllocatorHandle ExecutableMemoryHandle;
++#endif // ENABLE(LIBPAS_JIT_HEAP) && ENABLE(JIT)
+ 
+ } // namespace JSC
++
+diff --git a/Source/WTF/wtf/CMakeLists.txt b/Source/WTF/wtf/CMakeLists.txt
+index 0eeb045b928e..31192cb75c4a 100644
+--- a/Source/WTF/wtf/CMakeLists.txt
++++ b/Source/WTF/wtf/CMakeLists.txt
+@@ -197,6 +197,8 @@ set(WTF_PUBLIC_HEADERS
+     MemoryFootprint.h
+     MemoryPressureHandler.h
+     MessageQueue.h
++    MetaAllocator.h
++    MetaAllocatorHandle.h
+     MmapSpan.h
+     MonotonicObjectIdentifier.h
+     MonotonicTime.h
+@@ -584,6 +586,7 @@ set(WTF_SOURCES
+     MallocCommon.cpp
+     MediaTime.cpp
+     MemoryPressureHandler.cpp
++    MetaAllocator.cpp
+     MonotonicTime.cpp
+     NativePromise.cpp
+     NumberOfCores.cpp
+diff --git a/Source/WTF/wtf/MetaAllocator.cpp b/Source/WTF/wtf/MetaAllocator.cpp
+new file mode 100644
+index 000000000000..2bc446ce51de
+--- /dev/null
++++ b/Source/WTF/wtf/MetaAllocator.cpp
+@@ -0,0 +1,506 @@
++/*
++ * Copyright (C) 2011-2021 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ *
++ * 1.  Redistributions of source code must retain the above copyright
++ *     notice, this list of conditions and the following disclaimer. 
++ * 2.  Redistributions in binary form must reproduce the above copyright
++ *     notice, this list of conditions and the following disclaimer in the
++ *     documentation and/or other materials provided with the distribution. 
++ * 3.  Neither the name of Apple Inc. ("Apple") nor the names of
++ *     its contributors may be used to endorse or promote products derived
++ *     from this software without specific prior written permission. 
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE AND ITS CONTRIBUTORS "AS IS" AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++ * DISCLAIMED. IN NO EVENT SHALL APPLE OR ITS CONTRIBUTORS BE LIABLE FOR ANY
++ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
++ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
++ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include <wtf/MetaAllocator.h>
++
++#include <wtf/NeverDestroyed.h>
++#include <wtf/TZoneMallocInlines.h>
++#include <wtf/WTFConfig.h>
++
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++
++namespace WTF {
++
++WTF_MAKE_COMPACT_TZONE_ALLOCATED_IMPL(MetaAllocatorHandle);
++DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(MetaAllocatorFreeSpace);
++
++MetaAllocator::~MetaAllocator()
++{
++    // Clear CheckedPtrs in these maps before we start freeing nodes.
++    m_freeSpaceStartAddressMap.clear();
++    m_freeSpaceEndAddressMap.clear();
++
++    for (CheckedPtr node = m_freeSpaceSizeMap.first(); node;) {
++        CheckedPtr next = node->successor();
++        m_freeSpaceSizeMap.remove(node.get());
++        freeFreeSpaceNode(WTF::move(node));
++        node = WTF::move(next);
++    }
++#ifndef NDEBUG
++    ASSERT(!m_mallocBalance);
++#endif
++}
++
++void MetaAllocatorTracker::notify(MetaAllocatorHandle& handle)
++{
++    m_allocations.insert(&handle);
++}
++
++void MetaAllocatorTracker::release(MetaAllocatorHandle& handle)
++{
++    m_allocations.remove(&handle);
++}
++
++void MetaAllocator::release(const Locker<Lock>&, MetaAllocatorHandle& handle)
++{
++    if (handle.sizeInBytes()) {
++        MemoryPtr start = handle.start();
++        size_t sizeInBytes = handle.sizeInBytes();
++        decrementPageOccupancy(start.untaggedPtr(), sizeInBytes);
++        addFreeSpaceFromReleasedHandle(start.retagged<FreeSpacePtrTag>(), sizeInBytes);
++    }
++
++    if (!!m_tracker) [[unlikely]]
++        m_tracker->release(handle);
++}
++
++MetaAllocatorHandle::MetaAllocatorHandle(MetaAllocator& allocator, MetaAllocatorHandle::MemoryPtr start, size_t sizeInBytes)
++    : m_allocator(allocator)
++    , m_start(start)
++    , m_end(start + sizeInBytes)
++{
++    ASSERT(start);
++    ASSERT(sizeInBytes);
++}
++
++MetaAllocatorHandle::~MetaAllocatorHandle()
++{
++    Locker locker { allocator().m_lock };
++    allocator().release(locker, *this);
++}
++
++void MetaAllocatorHandle::shrink(size_t newSizeInBytes)
++{
++    size_t sizeInBytes = this->sizeInBytes();
++    ASSERT(newSizeInBytes <= sizeInBytes);
++
++    MetaAllocator& allocator = this->allocator();
++    Locker locker { allocator.m_lock };
++
++    newSizeInBytes = allocator.roundUp(newSizeInBytes);
++    
++    RELEASE_ASSERT(newSizeInBytes <= sizeInBytes);
++
++    if (newSizeInBytes == sizeInBytes)
++        return;
++
++    MemoryPtr freeStart = m_start + newSizeInBytes;
++    size_t freeSize = sizeInBytes - newSizeInBytes;
++    uintptr_t freeStartValue = freeStart.untaggedPtr<uintptr_t>();
++    uintptr_t freeEnd = freeStartValue + freeSize;
++    
++    uintptr_t firstCompletelyFreePage = roundUpToMultipleOf(allocator.m_pageSize, freeStartValue);
++    if (firstCompletelyFreePage < freeEnd)
++        allocator.decrementPageOccupancy(reinterpret_cast<void*>(firstCompletelyFreePage), freeSize - (firstCompletelyFreePage - freeStartValue));
++
++    allocator.addFreeSpaceFromReleasedHandle(freeStart.retagged<FreeSpacePtrTag>(), freeSize);
++
++    m_end = freeStart;
++}
++
++void MetaAllocatorHandle::dump(PrintStream& out) const
++{
++    out.print(RawPointer(start().untaggedPtr()), "...", RawPointer(end().untaggedPtr()));
++}
++
++MetaAllocator::MetaAllocator(Lock& lock, size_t allocationGranule, size_t pageSize)
++    : m_allocationGranule(allocationGranule)
++    , m_pageSize(pageSize)
++    , m_bytesAllocated(0)
++    , m_bytesReserved(0)
++    , m_bytesCommitted(0)
++    , m_lock(lock)
++#ifndef NDEBUG
++    , m_mallocBalance(0)
++#endif
++#if ENABLE(META_ALLOCATOR_PROFILE)
++    , m_numAllocations(0)
++    , m_numFrees(0)
++#endif
++{
++    for (m_logPageSize = 0; m_logPageSize < 32; ++m_logPageSize) {
++        if (static_cast<size_t>(1) << m_logPageSize == m_pageSize)
++            break;
++    }
++    
++    ASSERT(static_cast<size_t>(1) << m_logPageSize == m_pageSize);
++    
++    for (m_logAllocationGranule = 0; m_logAllocationGranule < 32; ++m_logAllocationGranule) {
++        if (static_cast<size_t>(1) << m_logAllocationGranule == m_allocationGranule)
++            break;
++    }
++    
++    ASSERT(static_cast<size_t>(1) << m_logAllocationGranule == m_allocationGranule);
++}
++
++RefPtr<MetaAllocatorHandle> MetaAllocator::allocate(const Locker<Lock>&, size_t sizeInBytes)
++{
++    if (!sizeInBytes)
++        return nullptr;
++    
++    sizeInBytes = roundUp(sizeInBytes);
++
++    FreeSpacePtr start = findAndRemoveFreeSpace(sizeInBytes);
++    if (!start) {
++        size_t requestedNumberOfPages = (sizeInBytes + m_pageSize - 1) >> m_logPageSize;
++        size_t numberOfPages = requestedNumberOfPages;
++        
++        start = allocateNewSpace(numberOfPages);
++        if (!start)
++            return nullptr;
++        
++        ASSERT(numberOfPages >= requestedNumberOfPages);
++        
++        size_t roundedUpSize = numberOfPages << m_logPageSize;
++        
++        RELEASE_ASSERT(roundedUpSize >= sizeInBytes);
++        
++        m_bytesReserved += roundedUpSize;
++        
++        if (roundedUpSize > sizeInBytes) {
++            FreeSpacePtr freeSpaceStart = start + sizeInBytes;
++            size_t freeSpaceSize = roundedUpSize - sizeInBytes;
++            addFreeSpace(freeSpaceStart, freeSpaceSize);
++        }
++    }
++    incrementPageOccupancy(start.untaggedPtr(), sizeInBytes);
++    m_bytesAllocated += sizeInBytes;
++#if ENABLE(META_ALLOCATOR_PROFILE)
++    m_numAllocations++;
++#endif
++
++    auto handle = adoptRef(*new MetaAllocatorHandle(*this, start.retagged<HandleMemoryPtrTag>(), sizeInBytes));
++
++    if (!!m_tracker) [[unlikely]]
++        m_tracker->notify(*handle.ptr());
++
++    return handle;
++}
++
++MetaAllocator::Statistics MetaAllocator::currentStatistics(const Locker<Lock>&)
++{
++    Statistics result;
++    result.bytesAllocated = m_bytesAllocated;
++    result.bytesReserved = m_bytesReserved;
++    result.bytesCommitted = m_bytesCommitted;
++    return result;
++}
++
++MetaAllocator::FreeSpacePtr MetaAllocator::findAndRemoveFreeSpace(size_t sizeInBytes)
++{
++    CheckedPtr node = m_freeSpaceSizeMap.findLeastGreaterThanOrEqual(sizeInBytes);
++    
++    if (!node)
++        return nullptr;
++    
++    size_t nodeSizeInBytes = node->sizeInBytes();
++    RELEASE_ASSERT(nodeSizeInBytes >= sizeInBytes);
++
++    m_freeSpaceSizeMap.remove(node.get());
++
++    FreeSpacePtr result;
++
++    if (nodeSizeInBytes == sizeInBytes) {
++        // Easy case: perfect fit, so just remove the node entirely.
++        result = node->m_start;
++        
++        m_freeSpaceStartAddressMap.remove(node->m_start);
++        m_freeSpaceEndAddressMap.remove(node->m_end);
++        freeFreeSpaceNode(WTF::move(node));
++    } else {
++        // Try to be a good citizen and ensure that the returned chunk of memory
++        // straddles as few pages as possible, but only insofar as doing so will
++        // not increase fragmentation. The intuition is that minimizing
++        // fragmentation is a strictly higher priority than minimizing the number
++        // of committed pages, since in the long run, smaller fragmentation means
++        // fewer committed pages and fewer failures in general.
++        
++        uintptr_t nodeStartAsInt = node->m_start.untaggedPtr<uintptr_t>();
++        uintptr_t firstPage = nodeStartAsInt >> m_logPageSize;
++        uintptr_t lastPage = (nodeStartAsInt + nodeSizeInBytes - 1) >> m_logPageSize;
++
++        uintptr_t lastPageForLeftAllocation = (nodeStartAsInt + sizeInBytes - 1) >> m_logPageSize;
++        uintptr_t firstPageForRightAllocation = (nodeStartAsInt + nodeSizeInBytes - sizeInBytes) >> m_logPageSize;
++        
++        if (lastPageForLeftAllocation - firstPage + 1 <= lastPage - firstPageForRightAllocation + 1) {
++            // Allocate in the left side of the returned chunk, and slide the node to the right.
++            result = node->m_start;
++            
++            m_freeSpaceStartAddressMap.remove(node->m_start);
++
++            node->m_start += sizeInBytes;
++            RELEASE_ASSERT(nodeStartAsInt < node->m_start.untaggedPtr<uintptr_t>() && node->m_start.untaggedPtr<uintptr_t>() < node->m_end.untaggedPtr<uintptr_t>());
++
++            m_freeSpaceSizeMap.insert(node.get());
++            m_freeSpaceStartAddressMap.add(node->m_start, node.get());
++        } else {
++            // Allocate in the right size of the returned chunk, and slide the node to the left;
++
++            result = node->m_end - sizeInBytes;
++
++            m_freeSpaceEndAddressMap.remove(node->m_end);
++
++            node->m_end = result;
++
++            m_freeSpaceSizeMap.insert(node.get());
++            m_freeSpaceEndAddressMap.add(result, node.get());
++        }
++    }
++    
++#if ENABLE(META_ALLOCATOR_PROFILE)
++    dumpProfile();
++#endif
++
++    return result;
++}
++
++void MetaAllocator::addFreeSpaceFromReleasedHandle(FreeSpacePtr start, size_t sizeInBytes)
++{
++#if ENABLE(META_ALLOCATOR_PROFILE)
++    m_numFrees++;
++#endif
++    m_bytesAllocated -= sizeInBytes;
++    addFreeSpace(start, sizeInBytes);
++}
++
++void MetaAllocator::addFreshFreeSpace(void* start, size_t sizeInBytes)
++{
++    Config::AssertNotFrozenScope assertNotFrozenScope;
++    Locker locker { m_lock };
++    m_bytesReserved += sizeInBytes;
++    addFreeSpace(FreeSpacePtr::fromUntaggedPtr(start), sizeInBytes);
++}
++
++size_t MetaAllocator::debugFreeSpaceSize()
++{
++#ifndef NDEBUG
++    Locker locker { m_lock };
++    size_t result = 0;
++    for (CheckedPtr node = m_freeSpaceSizeMap.first(); node; node = node->successor())
++        result += node->sizeInBytes();
++    return result;
++#else
++    CRASH();
++    return 0;
++#endif
++}
++
++void MetaAllocator::addFreeSpace(FreeSpacePtr start, size_t sizeInBytes)
++{
++    FreeSpacePtr end = start + sizeInBytes;
++
++    auto leftNeighbor = m_freeSpaceEndAddressMap.find(start);
++    auto rightNeighbor = m_freeSpaceStartAddressMap.find(end);
++
++    if (leftNeighbor != m_freeSpaceEndAddressMap.end()) {
++        // We have something we can coalesce with on the left. Remove it from the tree, and
++        // remove its end from the end address map.
++        
++        ASSERT(leftNeighbor->value->m_end == leftNeighbor->key);
++
++        CheckedPtr leftNode = leftNeighbor->value;
++
++        FreeSpacePtr leftEnd = leftNode->m_end;
++
++        ASSERT(leftEnd == start);
++        
++        m_freeSpaceSizeMap.remove(leftNode.get());
++        m_freeSpaceEndAddressMap.remove(leftEnd);
++        
++        // Now check if there is also something to coalesce with on the right.
++        if (rightNeighbor != m_freeSpaceStartAddressMap.end()) {
++            // Freeing something in the middle of free blocks. Coalesce both left and
++            // right, whilst removing the right neighbor from the maps.
++            
++            ASSERT(rightNeighbor->value->m_start == rightNeighbor->key);
++            
++            CheckedPtr rightNode = rightNeighbor->value;
++            FreeSpacePtr rightStart = rightNeighbor->key;
++            size_t rightSize = rightNode->sizeInBytes();
++            FreeSpacePtr rightEnd = rightNode->m_end;
++
++            ASSERT(rightStart == end);
++            ASSERT(leftNode->m_start + (leftNode->sizeInBytes() + sizeInBytes + rightSize) == rightEnd);
++
++            m_freeSpaceSizeMap.remove(rightNode.get());
++            m_freeSpaceStartAddressMap.remove(rightStart);
++            m_freeSpaceEndAddressMap.remove(rightEnd);
++
++            leftNode->m_end += (sizeInBytes + rightSize);
++
++            m_freeSpaceSizeMap.insert(leftNode.get());
++            m_freeSpaceEndAddressMap.add(rightEnd, leftNode.get());
++
++            freeFreeSpaceNode(WTF::move(rightNode));
++        } else {
++            leftNode->m_end += sizeInBytes;
++
++            m_freeSpaceSizeMap.insert(leftNode.get());
++            m_freeSpaceEndAddressMap.add(end, leftNode.get());
++        }
++    } else {
++        // Cannot coalesce with left; try to see if we can coalesce with right.
++        
++        if (rightNeighbor != m_freeSpaceStartAddressMap.end()) {
++            CheckedPtr rightNode = rightNeighbor->value;
++            FreeSpacePtr rightStart = rightNeighbor->key;
++
++            ASSERT(rightStart == end);
++            ASSERT(start + (sizeInBytes + rightNode->sizeInBytes()) == rightNode->m_end);
++
++            m_freeSpaceSizeMap.remove(rightNode.get());
++            m_freeSpaceStartAddressMap.remove(rightStart);
++
++            rightNode->m_start = start;
++
++            m_freeSpaceSizeMap.insert(rightNode.get());
++            m_freeSpaceStartAddressMap.add(start, rightNode.get());
++        } else {
++            // Nothing to coalesce with, so create a new free space node and add it.
++            
++            CheckedPtr node = allocFreeSpaceNode();
++
++            node->m_start = start;
++            node->m_end = start + sizeInBytes;
++
++            m_freeSpaceSizeMap.insert(node.get());
++            m_freeSpaceStartAddressMap.add(start, node.get());
++            m_freeSpaceEndAddressMap.add(end, node.get());
++        }
++    }
++    
++#if ENABLE(META_ALLOCATOR_PROFILE)
++    dumpProfile();
++#endif
++}
++
++void MetaAllocator::incrementPageOccupancy(void* address, size_t sizeInBytes)
++{
++    uintptr_t firstPage = reinterpret_cast<uintptr_t>(address) >> m_logPageSize;
++    uintptr_t lastPage = (reinterpret_cast<uintptr_t>(address) + sizeInBytes - 1) >> m_logPageSize;
++
++    uintptr_t currentPageStart = 0;
++    size_t count = 0;
++    auto flushNeedPages = [&] {
++        if (!currentPageStart)
++            return;
++        notifyNeedPage(reinterpret_cast<void*>(currentPageStart << m_logPageSize), count);
++        currentPageStart = 0;
++        count = 0;
++    };
++    
++    for (uintptr_t page = firstPage; page <= lastPage; ++page) {
++        auto result = m_pageOccupancyMap.add(page, 1);
++        if (result.isNewEntry) {
++            m_bytesCommitted += m_pageSize;
++            if (!currentPageStart)
++                currentPageStart = page;
++            ++count;
++        } else {
++            result.iterator->value++;
++            flushNeedPages();
++        }
++    }
++    flushNeedPages();
++}
++
++void MetaAllocator::decrementPageOccupancy(void* address, size_t sizeInBytes)
++{
++    uintptr_t firstPage = reinterpret_cast<uintptr_t>(address) >> m_logPageSize;
++    uintptr_t lastPage = (reinterpret_cast<uintptr_t>(address) + sizeInBytes - 1) >> m_logPageSize;
++
++    uintptr_t currentPageStart = 0;
++    size_t count = 0;
++    auto flushFreePages = [&] {
++        if (!currentPageStart)
++            return;
++        notifyPageIsFree(reinterpret_cast<void*>(currentPageStart << m_logPageSize), count);
++        currentPageStart = 0;
++        count = 0;
++    };
++    
++    for (uintptr_t page = firstPage; page <= lastPage; ++page) {
++        HashMap<uintptr_t, size_t>::iterator iter = m_pageOccupancyMap.find(page);
++        ASSERT(iter != m_pageOccupancyMap.end());
++        if (!--(iter->value)) {
++            m_pageOccupancyMap.remove(iter);
++            m_bytesCommitted -= m_pageSize;
++            if (!currentPageStart)
++                currentPageStart = page;
++            ++count;
++        } else
++            flushFreePages();
++    }
++    flushFreePages();
++}
++
++bool MetaAllocator::isInAllocatedMemory(const AbstractLocker&, void* address)
++{
++    ASSERT_WITH_SECURITY_IMPLICATION(m_lock.isLocked());
++    uintptr_t page = reinterpret_cast<uintptr_t>(address) >> m_logPageSize;
++    return m_pageOccupancyMap.contains(page);
++}
++
++size_t MetaAllocator::roundUp(size_t sizeInBytes)
++{
++    if (std::numeric_limits<size_t>::max() - m_allocationGranule <= sizeInBytes)
++        CRASH();
++    return (sizeInBytes + m_allocationGranule - 1) & ~(m_allocationGranule - 1);
++}
++
++MetaAllocator::FreeSpaceNode* MetaAllocator::allocFreeSpaceNode()
++{
++#ifndef NDEBUG
++    m_mallocBalance++;
++#endif
++    return new FreeSpaceNode;
++}
++
++void MetaAllocator::freeFreeSpaceNode(CheckedPtr<FreeSpaceNode>&& node)
++{
++#ifndef NDEBUG
++    m_mallocBalance--;
++#endif
++    SUPPRESS_UNCHECKED_LOCAL auto* nodePtr = node.get();
++    node = nullptr;
++    delete nodePtr;
++}
++
++#if ENABLE(META_ALLOCATOR_PROFILE)
++void MetaAllocator::dumpProfile()
++{
++    dataLogF(
++        "%d: MetaAllocator(%p): num allocations = %u, num frees = %u, allocated = %lu, reserved = %lu, committed = %lu\n",
++        getCurrentProcessID(), this, m_numAllocations, m_numFrees, m_bytesAllocated, m_bytesReserved, m_bytesCommitted);
++}
++#endif
++
++} // namespace WTF
++
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+diff --git a/Source/WTF/wtf/MetaAllocator.h b/Source/WTF/wtf/MetaAllocator.h
+new file mode 100644
+index 000000000000..99c5755feb7e
+--- /dev/null
++++ b/Source/WTF/wtf/MetaAllocator.h
+@@ -0,0 +1,223 @@
++/*
++ * Copyright (C) 2011-2021 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ *
++ * 1.  Redistributions of source code must retain the above copyright
++ *     notice, this list of conditions and the following disclaimer. 
++ * 2.  Redistributions in binary form must reproduce the above copyright
++ *     notice, this list of conditions and the following disclaimer in the
++ *     documentation and/or other materials provided with the distribution. 
++ * 3.  Neither the name of Apple Inc. ("Apple") nor the names of
++ *     its contributors may be used to endorse or promote products derived
++ *     from this software without specific prior written permission. 
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE AND ITS CONTRIBUTORS "AS IS" AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++ * DISCLAIMED. IN NO EVENT SHALL APPLE OR ITS CONTRIBUTORS BE LIABLE FOR ANY
++ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
++ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
++ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <wtf/Assertions.h>
++#include <wtf/HashMap.h>
++#include <wtf/Lock.h>
++#include <wtf/MetaAllocatorHandle.h>
++#include <wtf/Noncopyable.h>
++#include <wtf/PageBlock.h>
++#include <wtf/RedBlackTree.h>
++#include <wtf/RefPtr.h>
++#include <wtf/TZoneMalloc.h>
++
++namespace WTF {
++
++#define ENABLE_META_ALLOCATOR_PROFILE 0
++
++DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(MetaAllocatorFreeSpace, WTF_INTERNAL);
++
++class MetaAllocatorTracker {
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(MetaAllocatorTracker);
++public:
++    NODELETE void notify(MetaAllocatorHandle&);
++    NODELETE void release(MetaAllocatorHandle&);
++
++    MetaAllocatorHandle* find(void* address)
++    {
++        MetaAllocatorHandle* handle = m_allocations.findGreatestLessThanOrEqual(address);
++        if (handle && handle->start().untaggedPtr() <= address && address < handle->end().untaggedPtr())
++            return handle;
++        return nullptr;
++    }
++
++    RedBlackTree<MetaAllocatorHandle, void*> m_allocations;
++};
++
++class MetaAllocator {
++    WTF_MAKE_NONCOPYABLE(MetaAllocator);
++
++public:
++    using FreeSpacePtr = CodePtr<FreeSpacePtrTag>;
++    using MemoryPtr = MetaAllocatorHandle::MemoryPtr;
++
++    WTF_EXPORT_PRIVATE MetaAllocator(Lock&, size_t allocationGranule, size_t pageSize = WTF::pageSize());
++    
++    WTF_EXPORT_PRIVATE virtual ~MetaAllocator();
++    
++    ALWAYS_INLINE RefPtr<MetaAllocatorHandle> allocate(size_t sizeInBytes)
++    {
++        Locker locker { m_lock };
++        return allocate(locker, sizeInBytes);
++    }
++    WTF_EXPORT_PRIVATE RefPtr<MetaAllocatorHandle> allocate(const Locker<Lock>&, size_t sizeInBytes);
++
++    void trackAllocations(MetaAllocatorTracker* tracker)
++    {
++        m_tracker = tracker;
++    }
++
++    // Non-atomic methods for getting allocator statistics.
++    size_t bytesAllocated() { return m_bytesAllocated; }
++    size_t bytesReserved() { return m_bytesReserved; }
++    size_t bytesCommitted() { return m_bytesCommitted; }
++    
++    // Atomic method for getting allocator statistics.
++    struct Statistics {
++        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Statistics);
++        size_t bytesAllocated;
++        size_t bytesReserved;
++        size_t bytesCommitted;
++    };
++    Statistics currentStatistics()
++    {
++        Locker locker { m_lock };
++        return currentStatistics(locker);
++    }
++    NODELETE WTF_EXPORT_PRIVATE Statistics currentStatistics(const Locker<Lock>&);
++
++    // Add more free space to the allocator. Call this directly from
++    // the constructor if you wish to operate the allocator within a
++    // fixed pool.
++    WTF_EXPORT_PRIVATE void addFreshFreeSpace(void* start, size_t sizeInBytes);
++
++    // This is meant only for implementing tests. Never call this in release
++    // builds.
++    NODELETE WTF_EXPORT_PRIVATE size_t debugFreeSpaceSize();
++
++    WTF_EXPORT_PRIVATE bool isInAllocatedMemory(const AbstractLocker&, void* address);
++    
++#if ENABLE(META_ALLOCATOR_PROFILE)
++    void dumpProfile();
++#else
++    void dumpProfile() { }
++#endif
++
++protected:
++    
++    // Allocate new virtual space, but don't commit. This may return more
++    // pages than we asked, in which case numPages is changed.
++    virtual FreeSpacePtr allocateNewSpace(size_t& numPages) = 0;
++
++    // Commit a page.
++    virtual void notifyNeedPage(void* page, size_t) = 0;
++    
++    // Uncommit a page.
++    virtual void notifyPageIsFree(void* page, size_t) = 0;
++    
++    // NOTE: none of the above methods are called during allocator
++    // destruction, in part because a MetaAllocator cannot die so long
++    // as there are Handles that refer to it.
++
++    // Release a MetaAllocatorHandle.
++    WTF_EXPORT_PRIVATE virtual void release(const Locker<Lock>&, MetaAllocatorHandle&);
++private:
++    
++    friend class MetaAllocatorHandle;
++
++    class FreeSpaceNode final : public RedBlackTree<FreeSpaceNode, size_t>::ThreadSafeNode {
++        WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(FreeSpaceNode);
++    public:
++        void operator delete(void* object) { MetaAllocatorFreeSpaceMalloc::free(object); }
++        void* operator new(size_t size)
++        {
++            ASSERT(sizeof(FreeSpaceNode) == size);
++            return MetaAllocatorFreeSpaceMalloc::malloc(size);
++        }
++
++        size_t sizeInBytes()
++        {
++            return m_end.untaggedPtr<size_t>() - m_start.untaggedPtr<size_t>();
++        }
++
++        size_t key()
++        {
++            return sizeInBytes();
++        }
++
++        FreeSpacePtr m_start;
++        FreeSpacePtr m_end;
++    };
++    typedef RedBlackTree<FreeSpaceNode, size_t> Tree;
++    
++    // Remove free space from the allocator. This is effectively
++    // the allocate() function, except that it does not mark the
++    // returned space as being in-use.
++    FreeSpacePtr findAndRemoveFreeSpace(size_t sizeInBytes);
++
++    // This is called when memory from an allocation is freed.
++    void addFreeSpaceFromReleasedHandle(FreeSpacePtr start, size_t sizeInBytes);
++
++    // This is the low-level implementation of adding free space; it
++    // is called from both addFreeSpaceFromReleasedHandle and from
++    // addFreshFreeSpace.
++    void addFreeSpace(FreeSpacePtr start, size_t sizeInBytes);
++
++    // Management of used space.
++    
++    void incrementPageOccupancy(void* address, size_t sizeInBytes);
++    void decrementPageOccupancy(void* address, size_t sizeInBytes);
++
++    // Utilities.
++    
++    NODELETE size_t roundUp(size_t sizeInBytes);
++    
++    NODELETE FreeSpaceNode* allocFreeSpaceNode();
++    WTF_EXPORT_PRIVATE void freeFreeSpaceNode(CheckedPtr<FreeSpaceNode>&&);
++    
++    size_t m_allocationGranule;
++    size_t m_pageSize;
++    unsigned m_logAllocationGranule;
++    unsigned m_logPageSize;
++    
++    Tree m_freeSpaceSizeMap;
++    HashMap<FreeSpacePtr, CheckedPtr<FreeSpaceNode>> m_freeSpaceStartAddressMap;
++    HashMap<FreeSpacePtr, CheckedPtr<FreeSpaceNode>> m_freeSpaceEndAddressMap;
++    HashMap<uintptr_t, size_t> m_pageOccupancyMap;
++    
++    size_t m_bytesAllocated;
++    size_t m_bytesReserved;
++    size_t m_bytesCommitted;
++    
++    Lock& m_lock;
++
++    MetaAllocatorTracker* m_tracker { nullptr };
++
++#ifndef NDEBUG
++    size_t m_mallocBalance;
++#endif
++
++#if ENABLE(META_ALLOCATOR_PROFILE)
++    unsigned m_numAllocations;
++    unsigned m_numFrees;
++#endif
++};
++
++} // namespace WTF
+diff --git a/Source/WTF/wtf/MetaAllocatorHandle.h b/Source/WTF/wtf/MetaAllocatorHandle.h
+new file mode 100644
+index 000000000000..d490e69a88f3
+--- /dev/null
++++ b/Source/WTF/wtf/MetaAllocatorHandle.h
+@@ -0,0 +1,109 @@
++/*
++ * Copyright (C) 2011-2021 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ *
++ * 1.  Redistributions of source code must retain the above copyright
++ *     notice, this list of conditions and the following disclaimer. 
++ * 2.  Redistributions in binary form must reproduce the above copyright
++ *     notice, this list of conditions and the following disclaimer in the
++ *     documentation and/or other materials provided with the distribution. 
++ * 3.  Neither the name of Apple Inc. ("Apple") nor the names of
++ *     its contributors may be used to endorse or promote products derived
++ *     from this software without specific prior written permission. 
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE AND ITS CONTRIBUTORS "AS IS" AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++ * DISCLAIMED. IN NO EVENT SHALL APPLE OR ITS CONTRIBUTORS BE LIABLE FOR ANY
++ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
++ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
++ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <wtf/Assertions.h>
++#include <wtf/CodePtr.h>
++#include <wtf/RedBlackTree.h>
++#include <wtf/TZoneMalloc.h>
++#include <wtf/ThreadSafeRefCounted.h>
++
++namespace WTF {
++
++class MetaAllocator;
++class PrintStream;
++
++class MetaAllocatorHandle final : public ThreadSafeRefCounted<MetaAllocatorHandle>, public RedBlackTree<MetaAllocatorHandle, void*>::ThreadSafeNode {
++    WTF_MAKE_COMPACT_TZONE_ALLOCATED(MetaAllocatorHandle);
++    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(MetaAllocatorHandle);
++public:
++    using MemoryPtr = CodePtr<HandleMemoryPtrTag>;
++
++    WTF_EXPORT_PRIVATE ~MetaAllocatorHandle();
++
++    MemoryPtr start() const
++    {
++        return m_start;
++    }
++
++    MemoryPtr end() const
++    {
++        return m_end;
++    }
++
++    uintptr_t startAsInteger() const
++    {
++        return m_start.untaggedPtr<uintptr_t>();
++    }
++
++    uintptr_t endAsInteger() const
++    {
++        return m_end.untaggedPtr<uintptr_t>();
++    }
++
++    size_t sizeInBytes() const
++    {
++        return m_end.untaggedPtr<size_t>() - m_start.untaggedPtr<size_t>();
++    }
++    
++    bool containsIntegerAddress(uintptr_t address) const
++    {
++        return address >= startAsInteger() && address < endAsInteger();
++    }
++    
++    bool contains(void* address) const
++    {
++        return containsIntegerAddress(reinterpret_cast<uintptr_t>(address));
++    }
++        
++    WTF_EXPORT_PRIVATE void shrink(size_t newSizeInBytes);
++    
++    MetaAllocator& allocator()
++    {
++        return m_allocator;
++    }
++
++    void* key()
++    {
++        return m_start.untaggedPtr();
++    }
++
++    WTF_EXPORT_PRIVATE void dump(PrintStream& out) const;
++    
++private:
++    MetaAllocatorHandle(MetaAllocator&, MemoryPtr start, size_t sizeInBytes);
++
++    MetaAllocator& m_allocator;
++    MemoryPtr m_start;
++    MemoryPtr m_end;
++
++    friend class MetaAllocator;
++};
++
++}
+diff --git a/Source/WTF/wtf/PtrTag.h b/Source/WTF/wtf/PtrTag.h
+index 237bb12befc9..da57ef9f31fa 100644
+--- a/Source/WTF/wtf/PtrTag.h
++++ b/Source/WTF/wtf/PtrTag.h
+@@ -42,6 +42,7 @@ enum class PACKeyType {
+     v(CFunctionPtrTag) \
+ 
+ #define FOR_EACH_ADDITIONAL_WTF_PTRTAG(v) \
++    v(FreeSpacePtrTag) \
+     v(HandleMemoryPtrTag) \
+     v(PlatformRegistersLRPtrTag) \
+     v(PlatformRegistersPCPtrTag) \
+diff --git a/Source/bmalloc/bmalloc/BPlatform.h b/Source/bmalloc/bmalloc/BPlatform.h
+index 09ef39be67d1..5abf5bff9045 100644
+--- a/Source/bmalloc/bmalloc/BPlatform.h
++++ b/Source/bmalloc/bmalloc/BPlatform.h
+@@ -401,10 +401,9 @@
+ #define BUSE_64KB_PAGE_BLOCK 0
+ #endif
+ 
+-/* BENABLE(LIBPAS) builds libpas, whose JIT heap backs JSC's ExecutableAllocator. It does not mean bmalloc
+-   itself is libpas; that is BUSE(LIBPAS). */
++/* BENABLE(LIBPAS) is enabling libpas build. But this does not mean we use libpas for bmalloc replacement. */
+ #if !defined(BENABLE_LIBPAS)
+-#if BCPU(ADDRESS64) && !BUSE(64KB_PAGE_BLOCK) && (BCPU(X86_64) || BCPU(ARM64))
++#if (!BUSE(MIMALLOC) && !BUSE(SYSTEM_MALLOC)) && BCPU(ADDRESS64) && !BUSE(64KB_PAGE_BLOCK) && (BOS(DARWIN) || BOS(WINDOWS) || (BOS(LINUX) && (BCPU(X86_64) || BCPU(ARM64))) || BPLATFORM(PLAYSTATION))
+ #define BENABLE_LIBPAS 1
+ #ifndef PAS_BMALLOC
+ #define PAS_BMALLOC 1
+@@ -414,18 +413,15 @@
+ #endif
+ #endif
+ 
++/* BUSE(LIBPAS) is using libpas for bmalloc replacement. */
+ #if !defined(BUSE_LIBPAS)
+-#if BENABLE(LIBPAS) && !BUSE(MIMALLOC) && !BUSE(SYSTEM_MALLOC)
++#if defined(BENABLE_LIBPAS) && BENABLE_LIBPAS
+ #define BUSE_LIBPAS 1
+ #else
+ #define BUSE_LIBPAS 0
+ #endif
+ #endif
+ 
+-#if BUSE(LIBPAS) && !BENABLE(LIBPAS)
+-#error "Using libpas for bmalloc requires building libpas"
+-#endif
+-
+ #if BUSE(LIBPAS)
+ #if BUSE(MIMALLOC) || BUSE(SYSTEM_MALLOC)
+ #error "libpas, mimalloc, and system malloc are exclusive"
+diff --git a/Source/bmalloc/bmalloc/bmalloc.cpp b/Source/bmalloc/bmalloc/bmalloc.cpp
+index 2d10f69910d2..f6133010632d 100644
+--- a/Source/bmalloc/bmalloc/bmalloc.cpp
++++ b/Source/bmalloc/bmalloc/bmalloc.cpp
+@@ -177,8 +177,7 @@ void scavengeThisThread()
+ #if BENABLE(LIBPAS)
+     pas_thread_local_cache_shrink(pas_thread_local_cache_try_get(),
+                                   pas_lock_is_not_held);
+-#endif
+-#if BUSE(MIMALLOC)
++#elif BUSE(MIMALLOC)
+     mi_theap_collect(mi_theap_get_default(), /* force */ true);
+ #endif
+ }
+@@ -187,9 +186,8 @@ void scavenge()
+ {
+ #if BENABLE(LIBPAS)
+     pas_scavenger_run_synchronously_now();
+-#endif
+     scavengeThisThread();
+-#if BUSE(MIMALLOC)
++#elif BUSE(MIMALLOC)
+     mi_collect(/* force */ true);
+ #endif
+     if (SystemHeap* systemHeap = SystemHeap::tryGetIfShouldSupplantBmalloc()) {
+diff --git a/Source/bmalloc/libpas/src/libpas/pas_mte_config.h b/Source/bmalloc/libpas/src/libpas/pas_mte_config.h
+index ed2a6d17494f..239bef289cc2 100644
+--- a/Source/bmalloc/libpas/src/libpas/pas_mte_config.h
++++ b/Source/bmalloc/libpas/src/libpas/pas_mte_config.h
+@@ -235,15 +235,15 @@ void pas_bmalloc_force_allocations_into_bitfit_heaps_where_available(void);
+     pas_mte_ensure_initialized()
+ 
+ #if defined(PAS_BMALLOC)
+-#if BUSE(LIBPAS)
++#if BENABLE(LIBPAS)
+ #if BENABLE_MTE != PAS_ENABLE_MTE
+ #error "cannot enable MTE in libpas without enabling it in bmalloc, or vice versa"
+-#endif // BENABLE_MTE != PAS_ENABLE_MTE
+-#endif // BUSE(LIBPAS)
++#endif // BENABLE(LIBPAS)
++#endif // defined(PAS_BMALLOC)
+ 
+ #define BMALLOC_VM_MTE PAS_VM_MTE
+ #define BMALLOC_USE_MTE PAS_USE_MTE
+ 
+-#endif // defined(PAS_BMALLOC)
++#endif // defined(PAS_BMALLOC) && BENABLE(LIBPAS)
+ #endif // defined(PAS_USE_OPENSOURCE_MTE) && PAS_USE_OPENSOURCE_MTE
+ #endif // PAS_MTE_CONFIG_H
+diff --git a/Tools/TestWebKitAPI/CMakeLists.txt b/Tools/TestWebKitAPI/CMakeLists.txt
+index 994d2b7acfec..1b21f72bd1e8 100644
+--- a/Tools/TestWebKitAPI/CMakeLists.txt
++++ b/Tools/TestWebKitAPI/CMakeLists.txt
+@@ -116,6 +116,7 @@ set(TestWTF_SOURCES
+     Tests/WTF/MathExtras.cpp
+     Tests/WTF/MediaTime.cpp
+     Tests/WTF/MemoryDump.cpp
++    Tests/WTF/MetaAllocator.cpp
+     Tests/WTF/MoveOnlyLifecycleLogger.cpp
+     Tests/WTF/NakedPtr.cpp
+     Tests/WTF/NativePromise.cpp
+diff --git a/Tools/TestWebKitAPI/Tests/WTF/MetaAllocator.cpp b/Tools/TestWebKitAPI/Tests/WTF/MetaAllocator.cpp
+new file mode 100644
+index 000000000000..3ebeba89454e
+--- /dev/null
++++ b/Tools/TestWebKitAPI/Tests/WTF/MetaAllocator.cpp
+@@ -0,0 +1,973 @@
++/*
++ * Copyright (C) 2011-2021 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ *
++ * 1.  Redistributions of source code must retain the above copyright
++ *     notice, this list of conditions and the following disclaimer. 
++ * 2.  Redistributions in binary form must reproduce the above copyright
++ *     notice, this list of conditions and the following disclaimer in the
++ *     documentation and/or other materials provided with the distribution. 
++ * 3.  Neither the name of Apple Inc. ("Apple") nor the names of
++ *     its contributors may be used to endorse or promote products derived
++ *     from this software without specific prior written permission. 
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE AND ITS CONTRIBUTORS "AS IS" AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++ * DISCLAIMED. IN NO EVENT SHALL APPLE OR ITS CONTRIBUTORS BE LIABLE FOR ANY
++ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
++ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
++ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include <stdarg.h>
++#include <wtf/MetaAllocator.h>
++#include <wtf/Vector.h>
++
++#if OS(WINDOWS)
++#undef small
++#endif
++
++namespace TestWebKitAPI {
++
++using namespace WTF;
++
++class MetaAllocatorTest: public testing::Test {
++public:
++    enum SanityCheckMode { RunSanityCheck, DontRunSanityCheck };
++    
++    enum HeapGrowthMode { DontGrowHeap, ForTestDemandAllocCoalesce, ForTestDemandAllocDontCoalesce };
++    
++    HeapGrowthMode currentHeapGrowthMode;
++    size_t allowAllocatePages;
++    size_t requestedNumPages;
++
++    class SimpleTestAllocator: public MetaAllocator {
++    public:
++        SimpleTestAllocator(MetaAllocatorTest* parent)
++            : MetaAllocator(m_lock, 32)
++            , m_parent(parent)
++        {
++            addFreshFreeSpace(reinterpret_cast<void*>(basePage * pageSize()), defaultPagesInHeap * pageSize());
++        }
++        
++        virtual ~SimpleTestAllocator()
++        {
++            EXPECT_TRUE(!m_parent->allocatorDestroyed);
++            m_parent->allocatorDestroyed = true;
++        }
++        
++        virtual FreeSpacePtr allocateNewSpace(size_t& numPages)
++        {
++            switch (m_parent->currentHeapGrowthMode) {
++            case DontGrowHeap:
++                return nullptr;
++                
++            case ForTestDemandAllocCoalesce:
++            case ForTestDemandAllocDontCoalesce: {
++                EXPECT_TRUE(m_parent->allowAllocatePages);
++                EXPECT_TRUE(m_parent->allowAllocatePages >= numPages);
++                m_parent->requestedNumPages = numPages;
++                numPages = m_parent->allowAllocatePages;
++                
++                unsigned offset;
++                if (m_parent->currentHeapGrowthMode == ForTestDemandAllocCoalesce)
++                    offset = 0;
++                else
++                    offset = 1;
++                
++                void* result = reinterpret_cast<void*>((basePage + defaultPagesInHeap + offset) * pageSize());
++                
++                m_parent->allowAllocatePages = 0;
++                m_parent->currentHeapGrowthMode = DontGrowHeap;
++                
++                for (size_t counter = 0; counter < numPages + offset; ++counter) {
++                    m_parent->pageMap->append(false);
++                    for (unsigned byteCounter = 0; byteCounter < pageSize(); ++byteCounter)
++                        m_parent->memoryMap->append(false);
++                }
++                
++                m_parent->additionalPagesInHeap += numPages;
++        
++                return FreeSpacePtr::fromUntaggedPtr(result);
++            }
++                
++            default:
++                CRASH();
++                return nullptr;
++            }
++        }
++        
++        virtual void notifyNeedPage(void* page, size_t count)
++        {
++            // the page should be both free and unmapped.
++            for (size_t i = 0; i < count; ++i)
++                EXPECT_TRUE(!m_parent->pageState(reinterpret_cast<uintptr_t>(page) / pageSize() + i));
++            for (uintptr_t address = reinterpret_cast<uintptr_t>(page); address < reinterpret_cast<uintptr_t>(page) + pageSize() * count; ++address)
++                EXPECT_TRUE(!m_parent->byteState(reinterpret_cast<void*>(address)));
++            for (size_t i = 0; i < count; ++i)
++                m_parent->pageState(reinterpret_cast<uintptr_t>(page) / pageSize() + i) = true;
++        }
++        
++        virtual void notifyPageIsFree(void* page, size_t count)
++        {
++            // the page should be free of objects at this point, but it should still
++            // be mapped.
++            for (size_t i = 0; i < count; ++i)
++                EXPECT_TRUE(m_parent->pageState(reinterpret_cast<uintptr_t>(page) / pageSize() + i));
++            for (uintptr_t address = reinterpret_cast<uintptr_t>(page); address < reinterpret_cast<uintptr_t>(page) + pageSize() * count; ++address)
++                EXPECT_TRUE(!m_parent->byteState(reinterpret_cast<void*>(address)));
++            for (size_t i = 0; i < count; ++i)
++                m_parent->pageState(reinterpret_cast<uintptr_t>(page) / pageSize() + i) = false;
++        }
++        
++    private:
++        Lock m_lock;
++        MetaAllocatorTest* m_parent;
++    };
++
++    static const unsigned basePage = 1;
++    static const unsigned defaultPagesInHeap = 100;
++    
++    unsigned additionalPagesInHeap;
++    
++    Vector<bool, 0>* memoryMap;
++    Vector<bool, 0>* pageMap;
++    bool allocatorDestroyed;
++    
++    SimpleTestAllocator* allocator;
++    
++    virtual void SetUp()
++    {
++        memoryMap = new Vector<bool, 0>();
++        pageMap = new Vector<bool, 0>();
++        
++        for (unsigned page = basePage; page < basePage + defaultPagesInHeap; ++page) {
++            pageMap->append(false);
++            for (unsigned byteInPage = 0; byteInPage < pageSize(); ++byteInPage)
++                memoryMap->append(false);
++        }
++
++        allocatorDestroyed = false;
++        
++        currentHeapGrowthMode = DontGrowHeap;
++        allowAllocatePages = 0;
++        additionalPagesInHeap = 0;
++        requestedNumPages = 0;
++        
++        allocator = new SimpleTestAllocator(this);
++    }
++    
++    virtual void TearDown()
++    {
++        EXPECT_TRUE(currentHeapGrowthMode == DontGrowHeap);
++        EXPECT_EQ(allowAllocatePages, static_cast<size_t>(0));
++        EXPECT_EQ(requestedNumPages, static_cast<size_t>(0));
++        
++        // memory should be free.
++        for (unsigned page = basePage; page < basePage + defaultPagesInHeap; ++page) {
++            EXPECT_TRUE(!pageState(page));
++            for (unsigned byteInPage = 0; byteInPage < pageSize(); ++byteInPage)
++                EXPECT_TRUE(!byteState(page * pageSize() + byteInPage));
++        }
++        
++        // NOTE: this automatically tests that the allocator did not leak
++        // memory, so long as these tests are running with !defined(NDEBUG).
++        // See MetaAllocator::m_mallocBalance.
++        delete allocator;
++        
++        EXPECT_TRUE(allocatorDestroyed);
++        
++        delete memoryMap;
++        delete pageMap;
++    }
++    
++    MetaAllocatorHandle* allocate(size_t sizeInBytes, SanityCheckMode sanityCheckMode = RunSanityCheck)
++    {
++        MetaAllocatorHandle* handle = allocator->allocate(sizeInBytes).leakRef();
++        EXPECT_TRUE(handle);
++        EXPECT_EQ(handle->sizeInBytes(), sizeInBytes);
++        
++        uintptr_t startByte = handle->start().untaggedPtr<uintptr_t>();
++        uintptr_t endByte = handle->end().untaggedPtr<uintptr_t>();
++        for (uintptr_t currentByte = startByte; currentByte < endByte; ++currentByte) {
++            EXPECT_TRUE(!byteState(currentByte));
++            byteState(currentByte) = true;
++            EXPECT_TRUE(pageState(currentByte / pageSize()));
++        }
++        
++        if (sanityCheckMode == RunSanityCheck)
++            sanityCheck();
++        
++        return handle;
++    }
++    
++    void free(MetaAllocatorHandle* handle, SanityCheckMode sanityCheckMode = RunSanityCheck)
++    {
++        EXPECT_TRUE(handle);
++        
++        notifyFree(handle->start().untaggedPtr(), handle->sizeInBytes());
++        handle->deref();
++        
++        if (sanityCheckMode == RunSanityCheck)
++            sanityCheck();
++    }
++    
++    void notifyFree(void* start, size_t sizeInBytes)
++    {
++        uintptr_t startByte = reinterpret_cast<uintptr_t>(start);
++        uintptr_t endByte = startByte + sizeInBytes;
++        for (uintptr_t currentByte = startByte; currentByte < endByte; ++currentByte) {
++            EXPECT_TRUE(byteState(currentByte));
++            byteState(currentByte) = false;
++        }
++    }
++    
++    void sanityCheck()
++    {
++#ifndef NDEBUG
++        EXPECT_EQ(allocator->bytesReserved() - allocator->bytesAllocated(), allocator->debugFreeSpaceSize());
++#endif
++        EXPECT_EQ(allocator->bytesReserved(), (defaultPagesInHeap + additionalPagesInHeap) * pageSize());
++        EXPECT_EQ(allocator->bytesAllocated(), bytesAllocated());
++        EXPECT_EQ(allocator->bytesCommitted(), bytesCommitted());
++    }
++    
++    void confirm(MetaAllocatorHandle* handle)
++    {
++        uintptr_t startByte = handle->start().untaggedPtr<uintptr_t>();
++        confirm(startByte, startByte + handle->sizeInBytes(), true);
++    }
++    
++    void confirmHighWatermark(MetaAllocatorHandle* handle)
++    {
++        confirm(handle->end().untaggedPtr<uintptr_t>(), (basePage + defaultPagesInHeap) * pageSize(), false);
++    }
++                
++    void confirm(uintptr_t startByte, uintptr_t endByte, bool value)
++    {
++        for (uintptr_t currentByte = startByte; currentByte < endByte; ++currentByte) {
++            EXPECT_EQ(byteState(currentByte), value);
++            if (value)
++                EXPECT_TRUE(pageState(currentByte / pageSize()));
++        }
++        if (!value) {
++            uintptr_t firstFreePage = (startByte + pageSize() - 1) / pageSize();
++            uintptr_t lastFreePage = (endByte - pageSize()) / pageSize();
++            for (uintptr_t currentPage = firstFreePage; currentPage <= lastFreePage; ++currentPage)
++                EXPECT_TRUE(!pageState(currentPage));
++        }
++    }
++    
++    size_t bytesAllocated()
++    {
++        size_t result = 0;
++        for (unsigned index = 0; index < memoryMap->size(); ++index) {
++            if (memoryMap->at(index))
++                result++;
++        }
++        return result;
++    }
++    
++    size_t bytesCommitted()
++    {
++        size_t result = 0;
++        for (unsigned index = 0; index < pageMap->size(); ++index) {
++            if (pageMap->at(index))
++                result++;
++        }
++        return result * pageSize();
++    }
++    
++    bool& byteState(void* address)
++    {
++        return byteState(reinterpret_cast<uintptr_t>(address));
++    }
++    
++    bool& byteState(uintptr_t address)
++    {
++        uintptr_t byteIndex = address - basePage * pageSize();
++        return memoryMap->at(byteIndex);
++    }
++    
++    bool& pageState(uintptr_t page)
++    {
++        uintptr_t pageIndex = page - basePage;
++        return pageMap->at(pageIndex);
++    }
++
++    // Test helpers
++
++    void testOneAlloc(size_t size)
++    {
++        // Tests the most basic behavior: allocate one thing and free it. Also
++        // verifies that the state of pages is correct.
++        
++        MetaAllocatorHandle* handle = allocate(size);
++        EXPECT_EQ(handle->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++        EXPECT_EQ(handle->sizeInBytes(), size);
++        EXPECT_TRUE(pageState(basePage));
++        
++        confirm(handle);
++        confirmHighWatermark(handle);
++        
++        free(handle);
++    }
++    
++    void testRepeatAllocFree(size_t firstSize, ...)
++    {
++        // Tests right-coalescing by repeatedly allocating and freeing. The idea
++        // is that if you allocate something and then free it, then the heap should
++        // look identical to what it was before the allocation due to a right-coalesce
++        // of the freed chunk and the already-free memory, and so subsequent
++        // allocations should behave the same as the first one.
++        
++        MetaAllocatorHandle* handle = allocate(firstSize);
++        EXPECT_EQ(handle->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++        EXPECT_EQ(handle->sizeInBytes(), firstSize);
++        
++        confirm(handle);
++        confirmHighWatermark(handle);
++        
++        free(handle);
++        
++        va_list argList;
++        va_start(argList, firstSize);
++        while (size_t sizeInBytes = va_arg(argList, int)) {
++            handle = allocate(sizeInBytes);
++            EXPECT_EQ(handle->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++            EXPECT_EQ(handle->sizeInBytes(), sizeInBytes);
++            
++            confirm(handle);
++            confirmHighWatermark(handle);
++            
++            free(handle);
++        }
++        va_end(argList);
++    }
++    
++    void testSimpleFullCoalesce(size_t firstSize, size_t secondSize, size_t thirdSize)
++    {
++        // Allocates something of size firstSize, then something of size secondSize, and then
++        // frees the first allocation, and then the second, and then attempts to allocate the
++        // third, asserting that it allocated at the base address of the heap.
++        
++        // Note that this test may cause right-allocation, which will cause the test to fail.
++        // Thus the correct way of running this test is to ensure that secondSize is
++        // picked in such a way that it never straddles a page.
++        
++        MetaAllocatorHandle* firstHandle = allocate(firstSize);
++        EXPECT_EQ(firstHandle->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++        EXPECT_EQ(firstHandle->sizeInBytes(), firstSize);
++        
++        confirm(firstHandle);
++        confirmHighWatermark(firstHandle);
++
++        MetaAllocatorHandle* secondHandle = allocate(secondSize);
++        EXPECT_EQ(secondHandle->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize() + firstSize));
++        EXPECT_EQ(secondHandle->sizeInBytes(), secondSize);
++        
++        confirm(firstHandle);
++        confirm(secondHandle);
++        confirmHighWatermark(secondHandle);
++        
++        free(firstHandle);
++        
++        confirm(secondHandle);
++        confirmHighWatermark(secondHandle);
++        
++        free(secondHandle);
++        
++        confirm(basePage * pageSize(), (basePage + defaultPagesInHeap) * pageSize(), false);
++        
++        MetaAllocatorHandle* thirdHandle = allocate(thirdSize);
++        EXPECT_EQ(thirdHandle->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++        EXPECT_EQ(thirdHandle->sizeInBytes(), thirdSize);
++        
++        confirm(thirdHandle);
++        confirmHighWatermark(thirdHandle);
++        
++        free(thirdHandle);
++    }
++    
++    enum class TestFIFOAllocMode { FillAtEnd, EagerFill };
++    void testFIFOAlloc(TestFIFOAllocMode mode, ...)
++    {
++        // This will test the simple case of no-coalesce (freeing the left-most
++        // chunk in memory when the chunk to the right of it is allocated) and
++        // fully exercise left-coalescing and full-coalescing. In EagerFill
++        // mode, this also tests perfect-fit allocation and no-coalescing free.
++        
++        size_t totalSize = 0;
++        
++        Vector<MetaAllocatorHandle*, 0> handles;
++        
++        va_list argList;
++        va_start(argList, mode);
++        while (size_t sizeInBytes = va_arg(argList, int)) {
++            MetaAllocatorHandle* handle = allocate(sizeInBytes);
++            EXPECT_EQ(handle->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize() + totalSize));
++            EXPECT_EQ(handle->sizeInBytes(), sizeInBytes);
++            
++            confirm(handle);
++            confirmHighWatermark(handle);
++            
++            handles.append(handle);
++            totalSize += sizeInBytes;
++        }
++        va_end(argList);
++        
++        for (unsigned index = 0; index < handles.size(); ++index)
++            confirm(handles.at(index));
++        
++        size_t sizeSoFar = 0;
++        for (unsigned index = 0; index < handles.size(); ++index) {
++            sizeSoFar += handles.at(index)->sizeInBytes();
++            free(handles.at(index));
++            if (mode == TestFIFOAllocMode::EagerFill) {
++                MetaAllocatorHandle* handle = allocate(sizeSoFar);
++                EXPECT_EQ(handle->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++                EXPECT_EQ(handle->sizeInBytes(), sizeSoFar);
++                
++                confirm(basePage * pageSize(), basePage * pageSize() + totalSize, true);
++                if (index < handles.size() - 1)
++                    confirmHighWatermark(handles.last());
++                else
++                    confirmHighWatermark(handle);
++                
++                free(handle);
++                
++                confirm(basePage * pageSize(), basePage * pageSize() + sizeSoFar, false);
++            }
++        }
++        
++        ASSERT(sizeSoFar == totalSize);
++        
++        confirm(basePage * pageSize(), (basePage + defaultPagesInHeap) * pageSize(), false);
++        
++        if (mode == TestFIFOAllocMode::FillAtEnd) {
++            MetaAllocatorHandle* finalHandle = allocate(totalSize);
++            EXPECT_EQ(finalHandle->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++            EXPECT_EQ(finalHandle->sizeInBytes(), totalSize);
++            
++            confirm(finalHandle);
++            confirmHighWatermark(finalHandle);
++            
++            free(finalHandle);
++        }
++    }
++    
++    void testFillHeap(size_t sizeInBytes, size_t numAllocations)
++    {
++        Vector<MetaAllocatorHandle*, 0> handles;
++        
++        for (size_t index = 0; index < numAllocations; ++index)
++            handles.append(allocate(sizeInBytes, DontRunSanityCheck));
++        
++        sanityCheck();
++        
++        EXPECT_TRUE(!allocator->allocate(sizeInBytes));
++        
++        for (size_t index = 0; index < numAllocations; ++index)
++            free(handles.at(index), DontRunSanityCheck);
++        
++        sanityCheck();
++    }
++    
++    void testRightAllocation(size_t firstLeftSize, size_t firstRightSize, size_t secondLeftSize, size_t secondRightSize)
++    {
++        MetaAllocatorHandle* firstLeft = allocate(firstLeftSize);
++        EXPECT_EQ(firstLeft->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++        
++        MetaAllocatorHandle* firstRight = allocate(firstRightSize);
++        EXPECT_EQ(firstRight->end().untaggedPtr(), reinterpret_cast<void*>((basePage + defaultPagesInHeap) * pageSize()));
++        
++        MetaAllocatorHandle* secondLeft = allocate(secondLeftSize);
++        EXPECT_EQ(secondLeft->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize() + firstLeft->sizeInBytes()));
++        
++        MetaAllocatorHandle* secondRight = allocate(secondRightSize);
++        EXPECT_EQ(secondRight->end().untaggedPtr(), reinterpret_cast<void*>((basePage + defaultPagesInHeap) * pageSize() - firstRight->sizeInBytes()));
++        
++        free(firstLeft);
++        free(firstRight);
++        free(secondLeft);
++        free(secondRight);
++        
++        MetaAllocatorHandle* final = allocate(defaultPagesInHeap * pageSize());
++        EXPECT_EQ(final->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++        
++        free(final);
++    }
++    
++    void testBestFit(size_t firstSize, size_t step, unsigned numSlots, SanityCheckMode sanityCheckMode)
++    {
++        Vector<MetaAllocatorHandle*, 0> handlesToFree;
++        Vector<MetaAllocatorHandle*, 0> handles;
++        Vector<void*, 0> locations;
++        
++        size_t size = firstSize;
++        for (unsigned index = 0; index < numSlots; ++index) {
++            MetaAllocatorHandle* toFree = allocate(size, sanityCheckMode);
++            if (!handles.isEmpty()) {
++                while (toFree->start().untaggedPtr() != handles.last()->end().untaggedPtr()) {
++                    handlesToFree.append(toFree);
++                    toFree = allocate(size, sanityCheckMode);
++                }
++            }
++
++            MetaAllocatorHandle* fragger = allocate(32, sanityCheckMode);
++            EXPECT_EQ(fragger->start().untaggedPtr(), toFree->end().untaggedPtr());
++            
++            locations.append(toFree->start().untaggedPtr());
++
++            handlesToFree.append(toFree);
++            handles.append(fragger);
++            
++            size += step;
++        }
++        
++        ASSERT(locations.size() == numSlots);
++        
++        for (unsigned index = 0; index < handlesToFree.size(); ++index)
++            free(handlesToFree.at(index), sanityCheckMode);
++        
++        size = firstSize;
++        for (unsigned index = 0; index < numSlots; ++index) {
++            MetaAllocatorHandle* bestFit = allocate(size - 32, sanityCheckMode);
++            
++            EXPECT_TRUE(bestFit->start().untaggedPtr() == locations.at(index)
++                || bestFit->end().untaggedPtr() == reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(locations.at(index)) + size));
++            
++            MetaAllocatorHandle* small = allocate(32, sanityCheckMode);
++            if (bestFit->start().untaggedPtr() == locations.at(index))
++                EXPECT_EQ(small->start().untaggedPtr(), bestFit->end().untaggedPtr());
++            else
++                EXPECT_EQ(small->end().untaggedPtr(), bestFit->start().untaggedPtr());
++            
++            free(bestFit, sanityCheckMode);
++            free(small, sanityCheckMode);
++            
++            size += step;
++        }
++        
++        for (unsigned index = 0; index < numSlots; ++index)
++            free(handles.at(index), sanityCheckMode);
++        
++        MetaAllocatorHandle* final = allocate(defaultPagesInHeap * pageSize(), sanityCheckMode);
++        EXPECT_EQ(final->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++        
++        free(final, sanityCheckMode);
++    }
++    
++    void testShrink(size_t firstSize, size_t secondSize)
++    {
++        // Allocate the thing that will be shrunk
++        MetaAllocatorHandle* handle = allocate(firstSize);
++        
++        // Shrink it, and make sure that our state reflects the shrinkage.
++        notifyFree(reinterpret_cast<void*>(handle->start().untaggedPtr<uintptr_t>() + secondSize), firstSize - secondSize);
++        
++        handle->shrink(secondSize);
++        EXPECT_EQ(handle->sizeInBytes(), secondSize);
++        
++        sanityCheck();
++        
++        // Assert that the heap is not empty.
++        EXPECT_TRUE(!allocator->allocate(defaultPagesInHeap * pageSize()));
++        
++        // Allocate the remainder of the heap.
++        MetaAllocatorHandle* remainder = allocate(defaultPagesInHeap * pageSize() - secondSize);
++        EXPECT_EQ(remainder->start().untaggedPtr(), handle->end().untaggedPtr());
++        
++        free(remainder);
++        free(handle);
++        
++        // Assert that the heap is empty and finish up.
++        MetaAllocatorHandle* final = allocate(defaultPagesInHeap * pageSize());
++        EXPECT_EQ(final->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++        
++        free(final);
++    }
++    
++    void testDemandAllocCoalesce(size_t firstSize, size_t numPages, size_t secondSize)
++    {
++        EXPECT_TRUE(!allocator->allocate((defaultPagesInHeap + numPages) * pageSize()));
++        
++        MetaAllocatorHandle* firstHandle = allocate(firstSize);
++        
++        EXPECT_TRUE(!allocator->allocate(secondSize));
++        EXPECT_TRUE(!allocator->allocate((defaultPagesInHeap + numPages) * pageSize()));
++        
++        currentHeapGrowthMode = ForTestDemandAllocCoalesce;
++        allowAllocatePages = numPages;
++        
++        MetaAllocatorHandle* secondHandle = allocate(secondSize);
++        
++        EXPECT_TRUE(currentHeapGrowthMode == DontGrowHeap);
++        EXPECT_EQ(allowAllocatePages, static_cast<size_t>(0));
++        EXPECT_EQ(requestedNumPages, (secondSize + pageSize() - 1) / pageSize());
++        EXPECT_EQ(secondHandle->start().untaggedPtr(), reinterpret_cast<void*>((basePage + defaultPagesInHeap) * pageSize()));
++        
++        requestedNumPages = 0;
++        
++        free(firstHandle);
++        free(secondHandle);
++        
++        free(allocate((defaultPagesInHeap + numPages) * pageSize()));
++    }
++    
++    void testDemandAllocDontCoalesce(size_t firstSize, size_t numPages, size_t secondSize)
++    {
++        free(allocate(firstSize));
++        free(allocate(defaultPagesInHeap * pageSize()));
++        EXPECT_TRUE(!allocator->allocate((defaultPagesInHeap + numPages) * pageSize()));
++        
++        MetaAllocatorHandle* firstHandle = allocate(firstSize);
++        
++        EXPECT_TRUE(!allocator->allocate(secondSize));
++        EXPECT_TRUE(!allocator->allocate((defaultPagesInHeap + numPages) * pageSize()));
++        
++        currentHeapGrowthMode = ForTestDemandAllocDontCoalesce;
++        allowAllocatePages = numPages;
++        
++        MetaAllocatorHandle* secondHandle = allocate(secondSize);
++        
++        EXPECT_TRUE(currentHeapGrowthMode == DontGrowHeap);
++        EXPECT_EQ(allowAllocatePages, static_cast<size_t>(0));
++        EXPECT_EQ(requestedNumPages, (secondSize + pageSize() - 1) / pageSize());
++        EXPECT_EQ(secondHandle->start().untaggedPtr(), reinterpret_cast<void*>((basePage + defaultPagesInHeap + 1) * pageSize()));
++        
++        requestedNumPages = 0;
++        
++        EXPECT_TRUE(!allocator->allocate((defaultPagesInHeap + numPages) * pageSize()));
++
++        free(firstHandle);
++        free(secondHandle);
++        
++        EXPECT_TRUE(!allocator->allocate((defaultPagesInHeap + numPages) * pageSize()));
++        
++        firstHandle = allocate(firstSize);
++        secondHandle = allocate(secondSize);
++        EXPECT_EQ(firstHandle->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++        EXPECT_EQ(secondHandle->start().untaggedPtr(), reinterpret_cast<void*>((basePage + defaultPagesInHeap + 1) * pageSize()));
++        free(firstHandle);
++        free(secondHandle);
++    }
++};
++
++TEST_F(MetaAllocatorTest, Empty)
++{
++    // Tests that creating and destroying an allocator works.
++}
++
++TEST_F(MetaAllocatorTest, AllocZero)    
++{
++    // Tests that allocating a zero-length block returns 0 and
++    // does not change anything in memory.
++    
++    ASSERT(!allocator->allocate(0));
++    
++    MetaAllocatorHandle* final = allocate(defaultPagesInHeap * pageSize());
++    EXPECT_EQ(final->start().untaggedPtr(), reinterpret_cast<void*>(basePage * pageSize()));
++    free(final);
++}
++
++TEST_F(MetaAllocatorTest, OneAlloc32)
++{
++    testOneAlloc(32);
++}
++
++TEST_F(MetaAllocatorTest, OneAlloc64)
++{
++    testOneAlloc(64);
++}
++
++TEST_F(MetaAllocatorTest, OneAllocTwoPages)
++{
++    testOneAlloc(pageSize() * 2);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFree32Twice)
++{
++    testRepeatAllocFree(32, 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFree32Then64)
++{
++    testRepeatAllocFree(32, 64, 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFree64Then32)
++{
++    testRepeatAllocFree(64, 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFree32TwiceThen64)
++{
++    testRepeatAllocFree(32, 32, 64, 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFree32Then64Twice)
++{
++    testRepeatAllocFree(32, 64, 64, 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFree64Then32Then64)
++{
++    testRepeatAllocFree(64, 32, 64, 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFree32Thrice)
++{
++    testRepeatAllocFree(32, 32, 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFree32Then64Then32)
++{
++    testRepeatAllocFree(32, 32, 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFree64Then32Twice)
++{
++    testRepeatAllocFree(64, 32, 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFreeTwoPagesThen32)
++{
++    testRepeatAllocFree(static_cast<int>(pageSize() * 2), 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFree32ThenTwoPages)
++{
++    testRepeatAllocFree(32, static_cast<int>(pageSize() * 2), 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFreePageThenTwoPages)
++{
++    testRepeatAllocFree(static_cast<int>(pageSize()), static_cast<int>(pageSize() * 2), 0);
++}
++
++TEST_F(MetaAllocatorTest, RepeatAllocFreeTwoPagesThenPage)
++{
++    testRepeatAllocFree(static_cast<int>(pageSize() * 2), static_cast<int>(pageSize()), 0);
++}
++
++TEST_F(MetaAllocatorTest, SimpleFullCoalesce32Plus32Then128)
++{
++    testSimpleFullCoalesce(32, 32, 128);
++}
++
++TEST_F(MetaAllocatorTest, SimpleFullCoalesce32Plus64Then128)
++{
++    testSimpleFullCoalesce(32, 64, 128);
++}
++
++TEST_F(MetaAllocatorTest, SimpleFullCoalesce64Plus32Then128)
++{
++    testSimpleFullCoalesce(64, 32, 128);
++}
++
++TEST_F(MetaAllocatorTest, SimpleFullCoalesce32PlusPageLess32ThenPage)
++{
++    testSimpleFullCoalesce(32, pageSize() - 32, pageSize());
++}
++
++TEST_F(MetaAllocatorTest, SimpleFullCoalesce32PlusPageLess32ThenTwoPages)
++{
++    testSimpleFullCoalesce(32, pageSize() - 32, pageSize() * 2);
++}
++
++TEST_F(MetaAllocatorTest, SimpleFullCoalescePagePlus32ThenTwoPages)
++{
++    testSimpleFullCoalesce(pageSize(), 32, pageSize() * 2);
++}
++
++TEST_F(MetaAllocatorTest, SimpleFullCoalescePagePlusPageThenTwoPages)
++{
++    testSimpleFullCoalesce(pageSize(), pageSize(), pageSize() * 2);
++}
++
++TEST_F(MetaAllocatorTest, FIFOAllocFillAtEnd32Twice)
++{
++    testFIFOAlloc(TestFIFOAllocMode::FillAtEnd, 32, 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, FIFOAllocFillAtEnd32Thrice)
++{
++    testFIFOAlloc(TestFIFOAllocMode::FillAtEnd, 32, 32, 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, FIFOAllocFillAtEnd32FourTimes)
++{
++    testFIFOAlloc(TestFIFOAllocMode::FillAtEnd, 32, 32, 32, 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, FIFOAllocFillAtEndPageLess32Then32ThenPageLess64Then64)
++{
++    testFIFOAlloc(TestFIFOAllocMode::FillAtEnd, static_cast<int>(pageSize() - 32), 32, static_cast<int>(pageSize() - 64), 64, 0);
++}
++
++TEST_F(MetaAllocatorTest, FIFOAllocEagerFill32Twice)
++{
++    testFIFOAlloc(TestFIFOAllocMode::EagerFill, 32, 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, FIFOAllocEagerFill32Thrice)
++{
++    testFIFOAlloc(TestFIFOAllocMode::EagerFill, 32, 32, 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, FIFOAllocEagerFill32FourTimes)
++{
++    testFIFOAlloc(TestFIFOAllocMode::EagerFill, 32, 32, 32, 32, 0);
++}
++
++TEST_F(MetaAllocatorTest, FIFOAllocEagerFillPageLess32Then32ThenPageLess64Then64)
++{
++    testFIFOAlloc(TestFIFOAllocMode::EagerFill, static_cast<int>(pageSize() - 32), 32, static_cast<int>(pageSize() - 64), 64, 0);
++}
++
++TEST_F(MetaAllocatorTest, FillHeap32)
++{
++    testFillHeap(32, defaultPagesInHeap * pageSize() / 32);
++}
++
++TEST_F(MetaAllocatorTest, FillHeapPage)
++{
++    testFillHeap(pageSize(), defaultPagesInHeap);
++}
++
++TEST_F(MetaAllocatorTest, FillHeapTwoPages)
++{
++    testFillHeap(pageSize() * 2, defaultPagesInHeap / 2);
++}
++
++TEST_F(MetaAllocatorTest, RightAllocation32ThenPageThen32ThenPage)
++{
++    testRightAllocation(32, pageSize(), 32, pageSize());
++}
++
++TEST_F(MetaAllocatorTest, RightAllocationQuarterPageThenPageThenQuarterPageThenPage)
++{
++    testRightAllocation(pageSize() / 4, pageSize(), pageSize() / 4, pageSize());
++}
++
++TEST_F(MetaAllocatorTest, BestFit64Plus64Thrice)
++{
++    testBestFit(64, 64, 3, RunSanityCheck);
++}
++
++TEST_F(MetaAllocatorTest, BestFit64Plus64TenTimes)
++{
++    testBestFit(64, 64, 10, DontRunSanityCheck);
++}
++
++TEST_F(MetaAllocatorTest, BestFit64Plus64HundredTimes)
++{
++    testBestFit(64, 64, 100, DontRunSanityCheck);
++}
++
++TEST_F(MetaAllocatorTest, BestFit96Plus64Thrice)
++{
++    testBestFit(96, 64, 3, RunSanityCheck);
++}
++
++TEST_F(MetaAllocatorTest, BestFit96Plus64TenTimes)
++{
++    testBestFit(96, 64, 10, DontRunSanityCheck);
++}
++
++TEST_F(MetaAllocatorTest, BestFit96Plus64HundredTimes)
++{
++    testBestFit(96, 64, 100, DontRunSanityCheck);
++}
++
++TEST_F(MetaAllocatorTest, BestFit96Plus96Thrice)
++{
++    testBestFit(96, 96, 3, RunSanityCheck);
++}
++
++TEST_F(MetaAllocatorTest, BestFit96Plus96TenTimes)
++{
++    testBestFit(96, 96, 10, DontRunSanityCheck);
++}
++
++TEST_F(MetaAllocatorTest, BestFit96Plus96EightyTimes)
++{
++    testBestFit(96, 96, 80, DontRunSanityCheck);
++}
++
++TEST_F(MetaAllocatorTest, Shrink64To32)
++{
++    testShrink(64, 32);
++}
++
++TEST_F(MetaAllocatorTest, ShrinkPageTo32)
++{
++    testShrink(pageSize(), 32);
++}
++
++TEST_F(MetaAllocatorTest, ShrinkPageToPageLess32)
++{
++    testShrink(pageSize(), pageSize() - 32);
++}
++
++TEST_F(MetaAllocatorTest, ShrinkTwoPagesTo32)
++{
++    testShrink(pageSize() * 2, 32);
++}
++
++TEST_F(MetaAllocatorTest, ShrinkTwoPagesToPagePlus32)
++{
++    testShrink(pageSize() * 2, pageSize() + 32);
++}
++
++TEST_F(MetaAllocatorTest, ShrinkTwoPagesToPage)
++{
++    testShrink(pageSize() * 2, pageSize());
++}
++
++TEST_F(MetaAllocatorTest, ShrinkTwoPagesToPageLess32)
++{
++    testShrink(pageSize() * 2, pageSize() - 32);
++}
++
++TEST_F(MetaAllocatorTest, ShrinkTwoPagesToTwoPagesLess32)
++{
++    testShrink(pageSize() * 2, pageSize() * 2 - 32);
++}
++
++TEST_F(MetaAllocatorTest, DemandAllocCoalescePageThenDoubleHeap)
++{
++    testDemandAllocCoalesce(pageSize(), defaultPagesInHeap, defaultPagesInHeap * pageSize());
++}
++
++TEST_F(MetaAllocatorTest, DemandAllocCoalescePageThenTripleHeap)
++{
++    testDemandAllocCoalesce(pageSize(), defaultPagesInHeap * 2, defaultPagesInHeap * pageSize());
++}
++
++TEST_F(MetaAllocatorTest, DemandAllocDontCoalescePageThenDoubleHeap)
++{
++    testDemandAllocDontCoalesce(pageSize(), defaultPagesInHeap, defaultPagesInHeap * pageSize());
++}
++
++} // namespace TestWebKitAPI
++
++#if USE(POINTER_PROFILING)
++
++namespace WTF {
++
++const char* tagForPtr(const void*) { return "<unknown>"; }
++const char* ptrTagName(PtrTag) { return "<unknown>"; }
++
++} // namespace WTF
++
++#endif // USE(POINTER_PROFILING)
