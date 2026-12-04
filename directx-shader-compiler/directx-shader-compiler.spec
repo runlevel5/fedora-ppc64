@@ -10,7 +10,7 @@
 
 Name:           directx-shader-compiler
 Version:        1.10.2611
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        DirectX Shader Compiler for HLSL to DXIL and SPIR-V
 
 # NCSA: DXC (LLVM / Clang 3.7); Apache-2.0: SPIRV-Tools; MIT: SPIRV-Headers and
@@ -57,7 +57,8 @@ tar -xf %{SOURCE3} -C external && mv external/DirectX-Headers-%{directx_headers_
 
 %build
 # The version is taken from utils/version/version.inc, the source has no git
-# history to generate it from. The generated sources checked into the source
+# history to generate it from, nor to query the commit info from (which runs
+# git, not in the buildroot). The generated sources checked into the source
 # are used as they are: regenerating them checks that they are identical,
 # which fails when clang-format is not the version upstream formats them with.
 # The LLVM / Clang libraries have cyclic dependencies, so they can only be
@@ -69,6 +70,7 @@ tar -xf %{SOURCE3} -C external && mv external/DirectX-Headers-%{directx_headers_
     -DLLVM_LIBDIR_SUFFIX=64 \
     -DLLVM_APPEND_VC_REV=OFF \
     -DHLSL_ENABLE_FIXED_VER=ON \
+    -DHLSL_SUPPORT_QUERY_GIT_COMMIT_INFO=OFF \
     -DHLSL_DISABLE_SOURCE_GENERATION=ON \
     -DHLSL_INCLUDE_TESTS=OFF \
     -DSPIRV_BUILD_TESTS=OFF \
@@ -116,5 +118,8 @@ export LD_LIBRARY_PATH=%{buildroot}%{_libdir}
 %{_includedir}/hlsl/
 
 %changelog
+* Sat Dec 05 2026 Trung Lê <trung.le@ruby-journal.com> - 1.10.2611-2
+- Do not query the git commit info, git is not in the buildroot
+
 * Fri Dec 04 2026 Trung Lê <trung.le@ruby-journal.com> - 1.10.2611-1
 - Initial package
