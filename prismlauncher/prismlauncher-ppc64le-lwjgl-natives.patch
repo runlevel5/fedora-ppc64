@@ -1,9 +1,11 @@
 --- a/launcher/minecraft/OneSixVersionFormat.cpp
 +++ b/launcher/minecraft/OneSixVersionFormat.cpp
-@@ -197,6 +197,447 @@
-         readLibs("+libraries", out->libraries);
-     }
- 
+@@ -207,7 +207,449 @@
+         TRY(readLibs("libraries", out->libraries))
+     } else if (hasPlusLibs) {
+         TRY(readLibs("+libraries", out->libraries))
++    }
++
 +#if defined(__powerpc64__)
 +    // Linux ppc64le: Prism's metadata does not provide LWJGL ppc64le natives,
 +    // so Minecraft has no usable native libraries on this architecture out of the
@@ -439,12 +441,12 @@
 +        if (!ppcNatives.isEmpty() && !alreadyPresent) {
 +            const auto ppcDoc = QJsonDocument::fromJson(ppcNatives);
 +            for (const auto& val : ppcDoc.array()) {
-+                out->libraries.append(libraryFromJson(*out, val.toObject(), filename));
++                TRY_INTO(const auto& lib, libraryFromJson(*out, val.toObject(), filename))
++                out->libraries.append(lib);
 +            }
 +        }
-+    }
-+#endif
-+
-     if (root.contains("mavenFiles")) {
-         readLibs("mavenFiles", out->mavenFiles);
      }
++#endif
+ 
+     if (root.contains("mavenFiles")) {
+         TRY(readLibs("mavenFiles", out->mavenFiles))
