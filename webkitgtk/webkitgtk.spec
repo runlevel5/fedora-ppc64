@@ -373,7 +373,7 @@ LDFLAGS="$(pgo_flags "%{build_ldflags}")" \
   -DENABLE_WEBDRIVER=OFF \
   -DENABLE_LLVM_PROFILE_GENERATION=ON
 export NINJA_STATUS="[pgo][%f/%t %es] "
-%{__cmake} --build build %limit_build -m 3072
+%{__cmake} --build build %{?_smp_mflags} %limit_build -m 3072
 %{__cmake} --install build
 
 mkdir www profiles
