@@ -59,8 +59,8 @@
 %endif
 
 Name:           webkitgtk
-Version:        2.54.3
-Release:        2%{?dist}
+Version:        2.54.4
+Release:        1%{?dist}
 Summary:        GTK web content engine library
 
 # Source/bmalloc/bmalloc/*.h is BSD-2-Clause
@@ -102,9 +102,6 @@ Source3:        webkitgtk-pgo-training-%{version}.tar.xz
 Source4:        pgo-train.py
 Source5:        pgo-render.html
 
-# backport https://github.com/WebKit/WebKit/commit/b3aa62a to fix build errors
-Patch:          0001-gtk-WebKitWebViewBase.cpp-3849-23-error-no-viable-ov.patch
-
 # CMake: add missing ordering information to fix a potential race condition that
 #   can lead to build failures due to unresolvable #include's  
 Patch:          0001-cmake-resolve-race-condition-between-source-generati.patch
@@ -116,7 +113,7 @@ Patch:          skia-s390x.patch
 # the four small architecture-independent fixes it builds on, Skia VSX paths
 # for the CPU raster backend, no web process abort without autoaudiosink, and
 # the clang PGO build fixes. The little-endian series of
-# https://github.com/runlevel5/WebKit-ppc64/releases/tag/webkitgtk-2.54.3-ppc64
+# https://github.com/runlevel5/WebKit-ppc64/releases/tag/webkitgtk-2.54.4-ppc64
 Patch:          ppc64-001-wtf-enumtraits-gcc.patch
 Patch:          ppc64-002-dfg-arraymode-action.patch
 Patch:          ppc64-003-dfg-opinfowrapper-byte-order.patch
@@ -566,6 +563,12 @@ popd
 %endif
 
 %changelog
+* Fri Dec 04 2026 Trung Le <8@tle.id.au> - 2.54.4-1
+- Update to 2.54.4
+- Apply the ppc64le patch series of the webkitgtk-2.54.4-ppc64 release (the
+  same eight patches, refreshed for 2.54.4)
+- Drop the WebKitWebViewBase.cpp build fix, which 2.54.4 includes
+
 * Fri Nov 27 2026 Trung Le <8@tle.id.au> - 2.54.3-2
 - Rebase on Fedora's webkitgtk 2.54.3-2: backport the upstream build fix for
   WebKitWebViewBase.cpp (https://bugs.webkit.org/show_bug.cgi?id=332157)
