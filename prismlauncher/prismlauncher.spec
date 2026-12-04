@@ -13,7 +13,7 @@
 
 # Set the Qt version
 %global qt_version 6
-%global min_qt_version 6.2
+%global min_qt_version 6.8
 
 # Give the launcher our build platform
 %global build_platform unknown
@@ -31,8 +31,8 @@
 %endif
 
 Name:             prismlauncher
-Version:          11.1.1
-Release:          2%{?dist}
+Version:          12.0.0
+Release:          1%{?dist}
 # See COPYING.md for more information
 # Each file in the source tree also contains a SPDX-License-Identifier header
 License:          GPL-3.0-only AND Apache-2.0 AND LGPL-3.0-only AND OFL-1.1 AND LGPL-2.1 AND MIT AND BSD-3-Clause
@@ -40,26 +40,19 @@ Group:            Amusements/Games
 Summary:          Minecraft launcher with ability to manage multiple instances
 Source:           https://github.com/PrismLauncher/PrismLauncher/releases/download/%{version}/PrismLauncher-%{version}.tar.gz
 Patch0:           prismlauncher-java-source-target-8.patch
-# GCC 16 (Fedora 44+) adds -Wsfinae-incomplete, which the upstream
-# -Werror build promotes to a hard error. Drop -Werror for distro builds.
-Patch1:           prismlauncher-no-werror.patch
 # Prism's metadata ships no LWJGL ppc64le natives, so Minecraft 26.1.2/26.2
 # (LWJGL 3.4.1) and 26.3 (LWJGL 3.4.3) have no usable native libraries on
 # ppc64le. Inject them when the org.lwjgl3 3.4.1 or 3.4.3 component is parsed
 # (ppc64le builds only). See LWJGL/lwjgl3#1126 for the libffi fix carried by
 # the 3.4.1 core jar (upstream since 3.4.2).
 Patch2:           prismlauncher-ppc64le-lwjgl-natives.patch
-# Feral GameMode is a hard CMake dependency upstream, but it is not packaged in
-# EPEL/RHEL (only EPEL 8). Gate it behind -DLauncher_ENABLE_FERAL_GAMEMODE so EL
-# builds (where gamemode is unavailable) can drop the dependency. See %build.
-Patch3:           prismlauncher-gamemode-optional.patch
 # EPEL 9's cmark installs its CMake export as cmark.cmake, which
 # find_package(cmark) cannot consume, so configure fails even with cmark-devel.
 # Fall back to pkg-config (libcmark) when the CMake config is absent.
 Patch4:           prismlauncher-cmark-pkgconfig-fallback.patch
 URL:              https://prismlauncher.org/
 
-BuildRequires:    cmake >= 3.22
+BuildRequires:    cmake >= 3.25
 BuildRequires:    ninja-build
 BuildRequires:    extra-cmake-modules
 %if "%{toolchain}" == "gcc"
@@ -158,7 +151,7 @@ multiple installations of Minecraft at once (Fork of MultiMC)
   -DLauncher_QT_VERSION_MAJOR="%{qt_version}" \
   -DLauncher_BUILD_PLATFORM="%{build_platform}" \
   %if 0%{?rhel}
-  -DLauncher_ENABLE_FERAL_GAMEMODE=OFF \
+  -DLauncher_ENABLE_GAMEMODE=OFF \
   %endif
   %if 0%{?fedora} > 41
   -DLauncher_ENABLE_JAVA_DOWNLOADER=ON \
@@ -205,6 +198,12 @@ appstream-util validate-relax --nonet \
 
 
 %changelog
+* Fri Dec 04 2026 Trung Lê <trung.le@ruby-journal.com> - 12.0.0-1
+- Update to 12.0.0.
+- Rebase the LWJGL ppc64le natives patch on the new version file parser.
+- Drop the no-werror and gamemode-optional patches: upstream no longer builds
+  with -Werror by default and has its own Launcher_ENABLE_GAMEMODE option.
+
 * Thu Oct 08 2026 Trung Lê <trung.le@ruby-journal.com> - 11.1.1-2
 - Inject LWJGL 3.4.3 ppc64le natives (Minecraft 26.3) alongside 3.4.1.
 
