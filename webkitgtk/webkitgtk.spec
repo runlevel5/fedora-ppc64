@@ -28,6 +28,15 @@
 %bcond pgo 0
 %endif
 
+# --without debuginfo builds without debug information and debuginfo packages,
+# for local builds on machines short of disk: with it the two flavours need
+# more than 40 GB of build tree.
+%bcond debuginfo 1
+%if %{without debuginfo}
+%global debug_package %{nil}
+%global optflags %(echo "%{optflags}" | sed 's/ -g / /; s/ -grecord-gcc-switches//')
+%endif
+
 # Filter out provides for private libraries
 %global __provides_exclude_from ^(%{_libdir}/webkit2gtk-4\\.1/.*\\.so|%{_libdir}/webkitgtk-6\\.0/.*\\.so)$
 
