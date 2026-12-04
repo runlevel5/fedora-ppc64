@@ -1,8 +1,6 @@
-diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f8e73ca..528fd46 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -301,7 +301,17 @@ if(Launcher_QT_VERSION_MAJOR EQUAL 6)
+@@ -332,7 +332,17 @@
      set(QT_LIBEXECS_DIR ${QT${QT_VERSION_MAJOR}_INSTALL_PREFIX}/${QT${QT_VERSION_MAJOR}_INSTALL_LIBEXECS})
  endif()
  
@@ -19,5 +17,5 @@ index f8e73ca..528fd46 100644
 +    endif()
 +endif()
  
- option(Launcher_ENABLE_FERAL_GAMEMODE "Enable Feral Interactive's GameMode support (Linux only)" ON)
- if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND Launcher_ENABLE_FERAL_GAMEMODE)
+ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+     find_package(PkgConfig REQUIRED)
