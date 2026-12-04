@@ -10,7 +10,7 @@
 
 Name:           directx-shader-compiler
 Version:        1.10.2611
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        DirectX Shader Compiler for HLSL to DXIL and SPIR-V
 
 # NCSA: DXC (LLVM / Clang 3.7); Apache-2.0: SPIRV-Tools; MIT: SPIRV-Headers and
@@ -83,6 +83,9 @@ install -Dpm 0755 %{__cmake_builddir}/bin/dxv-3.7 %{buildroot}%{_bindir}/dxv
 # The libraries are unversioned: dxc and dxv load them with dlopen() by these names
 install -Dpm 0755 %{__cmake_builddir}/lib64/libdxcompiler.so %{buildroot}%{_libdir}/libdxcompiler.so
 install -Dpm 0755 %{__cmake_builddir}/lib64/libdxil.so %{buildroot}%{_libdir}/libdxil.so
+# Symbolic link for its soname, brp-ldconfig does not create it on riscv64,
+# where /usr/lib64 is not a default library directory of ldconfig
+ln -s libdxil.so %{buildroot}%{_libdir}/libdxildll.so
 mkdir -p %{buildroot}%{_includedir}/dxc
 cp -p include/dxc/dxcapi.h include/dxc/dxcerrors.h include/dxc/dxcisense.h \
     include/dxc/dxcpix.h include/dxc/WinAdapter.h %{buildroot}%{_includedir}/dxc/
@@ -110,7 +113,6 @@ export LD_LIBRARY_PATH=%{buildroot}%{_libdir}
 %{_bindir}/dxv
 %{_libdir}/libdxcompiler.so
 %{_libdir}/libdxil.so
-# Symbolic link for the soname of libdxil.so, created by ldconfig
 %{_libdir}/libdxildll.so
 
 %files devel
@@ -118,6 +120,9 @@ export LD_LIBRARY_PATH=%{buildroot}%{_libdir}
 %{_includedir}/hlsl/
 
 %changelog
+* Sat Dec 05 2026 Trung Lê <trung.le@ruby-journal.com> - 1.10.2611-3
+- Create the soname symbolic link of libdxil.so, ldconfig does not on riscv64
+
 * Sat Dec 05 2026 Trung Lê <trung.le@ruby-journal.com> - 1.10.2611-2
 - Do not query the git commit info, git is not in the buildroot
 
