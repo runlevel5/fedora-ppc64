@@ -27066,7 +27066,7 @@ index 8e53dccb7f60..2b57fdbfccba 100644
  #error "Unsupported platform: need implementation of currentStackPointer."
  #endif
 diff --git a/Source/WTF/wtf/StackTrace.cpp b/Source/WTF/wtf/StackTrace.cpp
-index 2e43f6f7ccb6..fadaf0f84a94 100644
+index 5626d256cad3..75a9ca57fb96 100644
 --- a/Source/WTF/wtf/StackTrace.cpp
 +++ b/Source/WTF/wtf/StackTrace.cpp
 @@ -29,6 +29,8 @@
@@ -27077,7 +27077,7 @@ index 2e43f6f7ccb6..fadaf0f84a94 100644
 +#include <wtf/Threading.h>
  #include <wtf/StringPrintStream.h>
  
- #if HAVE(DLADDR)
+ #if HAVE(DLADDR) || USE(LIBBACKTRACE)
 @@ -40,9 +42,39 @@
  #include <wtf/NeverDestroyed.h>
  #endif
