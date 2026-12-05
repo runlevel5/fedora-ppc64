@@ -1,0 +1,42 @@
+From 48d7e0cfa5661da404fa91fdf1c715a6a4e60b8f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 5 Dec 2026 19:06:33 +1100
+Subject: [PATCH] migrate-profile: stop recursing when there is no profile
+
+On an account with neither ~/.unvanquished nor the XDG home directory,
+migrateLegacyToXdg called migrateAtticToLegacy, which did nothing
+without an attic profile, and then itself again, forever, until bash
+ran out of stack. The launcher runs this script first, so the game
+could not start on a new account.
+
+Also create the parent of the XDG home directory, not of the legacy
+one, before moving the legacy one there.
+---
+ dist/scripts/unvanquished-migrate-profile | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/dist/scripts/unvanquished-migrate-profile b/dist/scripts/unvanquished-migrate-profile
+index 02e965cdb..fc268464e 100755
+--- a/dist/scripts/unvanquished-migrate-profile
++++ b/dist/scripts/unvanquished-migrate-profile
+@@ -109,13 +109,18 @@ migrateLegacyToXdg() {
+ 		To XDG Home Directory: ${xdgHomeDir}
+ 		EOF
+ 
+-		mkdir -p "$(dirname "${legacyHomeDir}")"
++		mkdir -p "$(dirname "${xdgHomeDir}")"
+ 		mv "${legacyHomeDir}" "${xdgHomeDir}"
+ 
+ 		migratedLegacy=true
+ 	else
+ 		migrateAtticToLegacy
+-		migrateLegacyToXdg
++
++		# Without a profile to migrate there is nothing to move.
++		if "${migratedAttic}"
++		then
++			migrateLegacyToXdg
++		fi
+ 	fi
+ }
+ 
