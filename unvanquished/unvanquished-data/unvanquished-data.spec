@@ -7,8 +7,8 @@ Summary:        Game data for Unvanquished
 
 # The packages built by upstream from https://github.com/UnvanquishedAssets
 # (the maps need q3map2 and hours of light compiling, the other assets
-# Urcheon and its tools): the files unvanquished-download-paks fetches,
-# except map-chasm (below). The README.md and about/*.txt files of each
+# Urcheon and its tools): the files unvanquished-download-paks fetches.
+# The README.md and about/*.txt files of each
 # package, installed as documentation, give the licenses of its assets:
 # most packages:                          CC-BY-SA-3.0
 # unvanquished (base package):            CC-BY-SA-2.5
@@ -19,14 +19,16 @@ Summary:        Game data for Unvanquished
 # tex-space, tex-vega:                    CC-BY-SA-3.0 OR GPL-2.0-only
 # skybox of map-perseus:                  WTFPL
 # assets of map-spacetracks, station15:   LicenseRef-Fedora-Public-Domain
+# ambient sound of map-chasm:            CC-BY-NC-4.0
+# Powerplant textures of map-chasm:      LicenseRef-q4power (custom, non-commercial)
+# generator and drone sounds of map-chasm: LicenseRef-CC-Sampling-Plus-1.0
 # DejaVu font (base package):             Bitstream-Vera AND LicenseRef-Fedora-Public-Domain
 # Unifont (base package):                 GPL-2.0-or-later WITH Font-exception-2.0
-License:        CC-BY-SA-3.0 AND CC-BY-SA-2.5 AND CC-BY-SA-4.0 AND CC-BY-3.0 AND CC0-1.0 AND MIT AND (CC-BY-SA-3.0 OR GPL-2.0-only) AND WTFPL AND LicenseRef-Fedora-Public-Domain AND Bitstream-Vera AND GPL-2.0-or-later WITH Font-exception-2.0
+License:        CC-BY-SA-3.0 AND CC-BY-SA-2.5 AND CC-BY-SA-4.0 AND CC-BY-3.0 AND CC0-1.0 AND MIT AND (CC-BY-SA-3.0 OR GPL-2.0-only) AND WTFPL AND LicenseRef-Fedora-Public-Domain AND Bitstream-Vera AND GPL-2.0-or-later WITH Font-exception-2.0 AND CC-BY-NC-4.0 AND LicenseRef-q4power AND LicenseRef-CC-Sampling-Plus-1.0
 URL:            https://github.com/UnvanquishedAssets/UnvanquishedAssets
 Source0:        %{cdn}/md5sums#/unvanquished-%{version}-md5sums
 Source1:        %{cdn}/map-antares_1.1.dpk
-# Not map-chasm_1.3.dpk: its ambient sound is CC BY-NC (non-commercial),
-# which is not free. unvanquished-download-paks fetches it.
+Source2:        %{cdn}/map-chasm_1.3.dpk
 Source3:        %{cdn}/map-forlorn_0.16.dpk
 Source4:        %{cdn}/map-parpax_2.8.dpk
 Source5:        %{cdn}/map-perseus_1.1.dpk
@@ -71,13 +73,10 @@ and the maps, as built by upstream from the UnvanquishedAssets sources.
 These are the files unvanquished-download-paks would fetch, installed in
 %{_datadir}/unvanquished/pkg where the engine looks for them.
 
-The Chasm map is not included, because one of its sounds may not be used
-commercially. unvanquished-download-paks fetches it.
-
 %prep
 %setup -q -c -T
-# Every package of the release but map-chasm, with upstream's checksums
-grep -v ' \*map-chasm_' %{SOURCE0} > md5sums
+# Every package of the release, with upstream's checksums
+cp -p %{SOURCE0} md5sums
 sed 's/^[0-9a-f]* \*//' md5sums | sort > listed
 for source in %{sources}; do
     case "$source" in *.dpk) basename "$source" ;; esac
@@ -109,5 +108,4 @@ done
 
 %changelog
 * Sat Dec 05 2026 Trung Lê <8@tle.id.au> - 0.56.2-1
-- Initial package of the Unvanquished 0.56.2 game data, without the Chasm
-  map (one of its sounds is CC BY-NC)
+- Initial package of the Unvanquished 0.56.2 game data
