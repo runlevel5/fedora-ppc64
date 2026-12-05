@@ -1,0 +1,586 @@
+diff --git a/tools/x86_64_sdk/README.md b/tools/x86_64_sdk/README.md
+new file mode 100644
+index 000000000..d6a8c5123
+--- /dev/null
++++ b/tools/x86_64_sdk/README.md
+@@ -0,0 +1,50 @@
++# x86-64 Native Client SDK
++
++This directory builds the Saigo toolchain for x86-64 nexes from source:
++Google's Saigo compiler, the NaCl binutils and the target libraries. It
++replaces the prebuilt `saigo_newlib_raw` package that `build/package_version`
++downloads, for builds that must not use prebuilt binaries. The result runs on
++any host that can build LLVM; the nexes it produces run in the x86-64 sandbox
++of this repository.
++
++## Requirements
++
++- A C and C++ compiler for the host, CMake, Ninja, GNU Make, Bison, Flex,
++  Python 3, SCons, curl, git.
++
++## Building
++
++```sh
++tools/x86_64_sdk/build_sdk.sh <work dir>
++```
++
++The work directory receives the downloaded sources and the build trees; the
++sources already there are used as they are, so the build can be done without
++network access by unpacking them first (see the variables at the top of the
++script). The SDK is installed in `toolchain/<os>_x86/saigo_newlib_raw`,
++where SCons looks for it when run with `saigo=1 platform=x86-64` on an x86-64
++host. Set `NACL_X86_64_SDK_DIR` to install it elsewhere.
++
++| Step | What it builds | Source |
++|---|---|---|
++| `compiler` | `clang`, `clang++` and the Clang headers | Saigo (`nacl-llvm-project-v10`) |
++| `binutils` | `x86_64-nacl-ld`, `-as`, `-ar` and the other binutils | `nacl-binutils` |
++| `tools` | the `x86_64-nacl-clang` and `x86_64-nacl-clang++` names | |
++| `builtins` | `libgcc.a` (compiler-rt builtins), `crtbeginT.o`, `crtend.o` | LLVM release, this directory |
++| `newlib` | the C library and `libm.a` | nacl-newlib, `pnacl/support/setjmp_x86_64.S` |
++| `nacl-libs` | `libnacl.a`, `libpthread.a`, `crt1.o`, `crti.o`, `crtn.o`, NaCl headers | this repository, through SCons |
++| `cxx` | `libgcc_eh.a` (libunwind), `libc++abi.a`, `libc++.a` | LLVM release (libunwind) and Saigo (libc++) |
++| `minidump` | `libminidump_generator.a`; Breakpad's tools for the host | this repository and Breakpad |
++
++## Notes
++
++- The compiler sandboxes the code it emits, assembly included, so the
++  libraries need no changes for the sandbox.
++- newlib is configured for `le32-nacl`, its plain C configuration, as in
++  Google's builds: its x86-64 assembly is written for the old NaCl
++  assembler.
++- The unwinder is LLVM's libunwind in its bare metal configuration: it
++  finds the unwind tables between symbols that `crtbeginT.o` and `crtend.o`
++  put around `.eh_frame`. Google's SDK used GCC's unwinder there.
++- `long double` is `double` on NaCl, so there are no 80-bit or 128-bit
++  floating point functions.
+diff --git a/tools/x86_64_sdk/build_sdk.sh b/tools/x86_64_sdk/build_sdk.sh
+new file mode 100755
+index 000000000..6f51a4bcb
+--- /dev/null
++++ b/tools/x86_64_sdk/build_sdk.sh
+@@ -0,0 +1,475 @@
++#!/bin/bash
++# Copyright (c) 2026 The Native Client Authors. All rights reserved.
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++#
++# Builds the x86-64 Native Client SDK from source: the Saigo compiler, the
++# NaCl binutils and the target libraries.
++#
++# Usage: build_sdk.sh <work dir> [<step>...]
++#
++# The work dir receives the downloaded sources and the build trees.  The
++# SDK is installed where SCons looks for it on an x86-64 host:
++#   toolchain/<os>_x86/saigo_newlib_raw
++# or in $NACL_X86_64_SDK_DIR if that is set.
++#
++# Steps, in order: compiler binutils tools builtins newlib nacl-libs cxx
++# minidump
++# With no step given, all of them run.
++
++set -e -u -o pipefail
++
++# The Saigo compiler (Clang with the NaCl targets) and the C++ runtimes.
++SAIGO_LLVM_URL=https://chromium.googlesource.com/native_client/nacl-llvm-project-v10
++SAIGO_LLVM_REVISION=9c7f0369cfdd591e580c5ccfc1f00fedee58029f
++# The linker; Saigo has no NaCl support in lld.
++BINUTILS_URL=https://chromium.googlesource.com/native_client/nacl-binutils
++BINUTILS_REVISION=1d8592cc9f02cc9aeaef992c296376a8fd4c8761
++# compiler-rt, for the builtins, and libunwind.
++LLVM_VERSION=23.1.5
++LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/llvm-project-${LLVM_VERSION}.src.tar.xz"
++NEWLIB_URL=https://chromium.googlesource.com/native_client/nacl-newlib
++NEWLIB_REVISION=74e90df35c103a89cda36a2029cad7994190c212
++# Breakpad, for the minidump format and the tools that read minidumps.
++BREAKPAD_VERSION=2024.02.16
++BREAKPAD_URL="https://github.com/google/breakpad/archive/refs/tags/v${BREAKPAD_VERSION}.tar.gz"
++
++SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
++NACL_ROOT=$(cd "${SCRIPT_DIR}/../.." && pwd)
++
++if [ $# -lt 1 ]; then
++  sed -n '6,18p' "$0" | sed 's/^# \{0,1\}//'
++  exit 2
++fi
++mkdir -p "$1"
++WORK=$(cd "$1" && pwd)
++shift
++
++host_os=$(uname -s | tr '[:upper:]' '[:lower:]')
++SDK=${NACL_X86_64_SDK_DIR:-${NACL_ROOT}/toolchain/${host_os}_x86/saigo_newlib_raw}
++TRIPLE=x86_64-nacl
++SYSROOT=${SDK}/${TRIPLE}
++JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
++
++CC=${SDK}/bin/${TRIPLE}-clang
++CXX=${SDK}/bin/${TRIPLE}-clang++
++AR=${SDK}/bin/${TRIPLE}-ar
++RANLIB=${SDK}/bin/${TRIPLE}-ranlib
++
++log() {
++  echo "=== $*"
++}
++
++# Fetches subdirectories of the Saigo tree that are not there yet.
++fetch_saigo() {
++  SAIGO_LLVM_SRC=${WORK}/saigo-llvm
++  local dir
++  for dir in "$@"; do
++    # llvm/cmake is fetched on its own for the C++ runtimes.
++    if [ "${dir}" = llvm ] && [ ! -e "${SAIGO_LLVM_SRC}/llvm/CMakeLists.txt" ] ||
++        [ -z "$(ls -A "${SAIGO_LLVM_SRC}/${dir}" 2>/dev/null)" ]; then
++      log "Fetching Saigo ${dir}"
++      mkdir -p "${SAIGO_LLVM_SRC}/${dir}"
++      curl -sSfL "${SAIGO_LLVM_URL}/+archive/${SAIGO_LLVM_REVISION}/${dir}.tar.gz" |
++          tar -xz -C "${SAIGO_LLVM_SRC}/${dir}"
++    fi
++  done
++}
++
++fetch_llvm() {
++  LLVM_SRC=${WORK}/llvm-project-${LLVM_VERSION}.src
++  if [ ! -d "${LLVM_SRC}/libunwind" ]; then
++    log "Fetching LLVM ${LLVM_VERSION} sources"
++    curl -sSfL -o "${WORK}/llvm-project.tar.xz" "${LLVM_URL}"
++    tar -C "${WORK}" -xf "${WORK}/llvm-project.tar.xz" \
++        "llvm-project-${LLVM_VERSION}.src/"{cmake,runtimes,compiler-rt,libunwind,libc,llvm/cmake,llvm/utils/llvm-lit}
++    rm -f "${WORK}/llvm-project.tar.xz"
++  fi
++}
++
++# nacl-newlib, as a git clone or as an unpacked source archive.
++fetch_newlib() {
++  NEWLIB_SRC=${WORK}/nacl-newlib
++  if [ ! -d "${NEWLIB_SRC}/newlib" ]; then
++    log "Fetching nacl-newlib"
++    git clone -q "${NEWLIB_URL}" "${NEWLIB_SRC}"
++  fi
++  if [ -d "${NEWLIB_SRC}/.git" ]; then
++    git -C "${NEWLIB_SRC}" checkout -q "${NEWLIB_REVISION}"
++  fi
++}
++
++# The Saigo Clang, for the host, with only the x86 backend.
++step_compiler() {
++  fetch_saigo llvm clang cmake third-party
++  log "Building the Saigo compiler"
++  local build=${WORK}/build-clang
++  rm -rf "${build}"
++  cmake -S "${SAIGO_LLVM_SRC}/llvm" -B "${build}" -G Ninja \
++      -DCMAKE_BUILD_TYPE=Release \
++      -DCMAKE_INSTALL_PREFIX="${SDK}" \
++      -DLLVM_TARGETS_TO_BUILD=X86 \
++      -DLLVM_DEFAULT_TARGET_TRIPLE="${TRIPLE}" \
++      -DLLVM_ENABLE_PROJECTS=clang \
++      -DLLVM_INSTALL_TOOLCHAIN_ONLY=ON \
++      -DLLVM_APPEND_VC_REV=OFF \
++      -DLLVM_ENABLE_LIBXML2=OFF \
++      -DLLVM_ENABLE_PLUGINS=OFF \
++      -DLLVM_ENABLE_ZLIB=OFF \
++      -DLLVM_ENABLE_ZSTD=OFF \
++      -DLLVM_INCLUDE_BENCHMARKS=OFF \
++      -DLLVM_INCLUDE_DOCS=OFF \
++      -DLLVM_INCLUDE_EXAMPLES=OFF \
++      -DLLVM_INCLUDE_TESTS=OFF \
++      -DLLVM_INCLUDE_UTILS=OFF \
++      -DLLVM_BUILD_TOOLS=OFF \
++      -DCLANG_ENABLE_ARCMT=OFF \
++      -DCLANG_ENABLE_STATIC_ANALYZER=OFF \
++      -DCLANG_INCLUDE_DOCS=OFF \
++      -DCLANG_INCLUDE_TESTS=OFF \
++      -DCLANG_PLUGIN_SUPPORT=OFF \
++      > "${build}.log" 2>&1
++  ninja -C "${build}" -j "${JOBS}" clang >> "${build}.log" 2>&1
++  ninja -C "${build}" install-clang install-clang-resource-headers \
++      >> "${build}.log" 2>&1
++}
++
++# The NaCl GNU binutils: the linker, and the assembler the NaCl build asks
++# for by name (the compiler assembles by itself).
++step_binutils() {
++  local src=${WORK}/nacl-binutils
++  if [ ! -x "${src}/configure" ]; then
++    log "Fetching the NaCl binutils"
++    mkdir -p "${src}"
++    curl -sSfL "${BINUTILS_URL}/+archive/${BINUTILS_REVISION}.tar.gz" |
++        tar -xz -C "${src}"
++  fi
++  log "Building the NaCl binutils"
++  local build=${WORK}/build-binutils
++  rm -rf "${build}"
++  mkdir -p "${build}"
++  (
++    cd "${build}"
++    # These sources are older than the C the host compiler defaults to.
++    "${src}/configure" \
++        --prefix="${SDK}" \
++        --target="${TRIPLE}" \
++        --enable-targets="${TRIPLE},i686-nacl" \
++        --program-prefix="${TRIPLE}-" \
++        --disable-gdb \
++        --disable-gold \
++        --disable-nls \
++        --disable-plugins \
++        --disable-sim \
++        --disable-werror \
++        --without-zlib \
++        CFLAGS="-O2 -std=gnu11 -w" \
++        CXXFLAGS="-O2 -w" \
++        > "${build}.log" 2>&1
++    make -j "${JOBS}" MAKEINFO=true >> "${build}.log" 2>&1
++    make MAKEINFO=true install >> "${build}.log" 2>&1
++  )
++  rm -rf "${SDK}/share"
++}
++
++# The compiler names the scripts and SCons look for.
++step_tools() {
++  log "Installing tools into ${SDK}"
++  mkdir -p "${SYSROOT}/include" "${SYSROOT}/lib"
++  # Clang takes the target from the name it is run as.
++  ln -sf clang "${SDK}/bin/${TRIPLE}-clang"
++  ln -sf clang++ "${SDK}/bin/${TRIPLE}-clang++"
++}
++
++# The directory where the compiler looks for libgcc.a and the crt*.o files.
++clang_libdir() {
++  echo "$("${CC}" -print-resource-dir)/lib/${TRIPLE}"
++}
++
++# compiler-rt builtins, installed as libgcc.a, and crtbegin.o/crtend.o.
++#
++# The builtins are compiled directly rather than through compiler-rt's
++# CMake build, which insists on pieces that need an operating system.
++step_builtins() {
++  fetch_llvm
++  log "Building compiler-rt builtins"
++  local src=${LLVM_SRC}/compiler-rt/lib/builtins
++  local build=${WORK}/build-builtins
++  local libdir
++  libdir=$(clang_libdir)
++  rm -rf "${build}"
++  mkdir -p "${build}" "${libdir}"
++  local file name count=0
++  : > "${build}.log"
++  for file in "${src}"/*.c; do
++    name=$(basename "${file}")
++    case "${name}" in
++      # These need an OS, a libc or another runtime library.
++      atomic*.c|clear_cache.c|emutls.c|enable_execute_stack.c|eprintf.c|\
++      gcc_personality_v0.c|os_version_check.c|trampoline_setup.c)
++        continue ;;
++      # Startup files, not builtins.
++      crtbegin.c|crtend.c)
++        continue ;;
++      # 80-bit and 128-bit floating point; long double is double here.
++      *xf*.c|*xc3.c|*tf*.c|*tc3.c)
++        continue ;;
++    esac
++    count=$((count + 1))
++    "${CC}" -O2 -g -ffreestanding -ffunction-sections -fdata-sections \
++        -fno-builtin -fvisibility=hidden -DVISIBILITY_HIDDEN -std=gnu11 -w \
++        -I"${src}" -c "${file}" -o "${build}/${name%.c}.o" \
++        >> "${build}.log" 2>&1 &
++    while [ "$(jobs -r | wc -l)" -ge "${JOBS}" ]; do wait -n; done
++  done
++  wait
++  [ "$(ls "${build}" | wc -l)" -eq "${count}" ] || {
++    echo "builtins: compilation failed, see ${build}.log" >&2
++    exit 1
++  }
++  rm -f "${libdir}/libgcc.a"
++  "${AR}" rcs "${libdir}/libgcc.a" "${build}"/*.o
++
++  # The compiler links crtbeginT.o into static executables, which nexes are.
++  "${CC}" -O2 -c "${SCRIPT_DIR}/crtbegin.c" -o "${libdir}/crtbeginT.o"
++  cp "${libdir}/crtbeginT.o" "${libdir}/crtbegin.o"
++  "${CC}" -O2 -c "${SCRIPT_DIR}/crtend.c" -o "${libdir}/crtend.o"
++}
++
++# newlib, with the NaCl system headers from this tree.
++#
++# As in Google's Saigo toolchain, newlib is configured for le32-nacl, which
++# is plain C: its x86-64 assembly is written for the old NaCl assembler.
++# setjmp and longjmp come from this tree instead.
++step_newlib() {
++  fetch_newlib
++  log "Preparing newlib sources"
++  local src=${WORK}/newlib-src
++  local build=${WORK}/build-newlib
++  rm -rf "${src}" "${build}"
++  mkdir -p "${src}"
++  cp -R "${NEWLIB_SRC}/." "${src}/"
++  rm -rf "${src}/.git"
++
++  # Replace newlib's versions of these headers with the ones that define
++  # the NaCl ABI, and add the pthread headers.
++  local sys_nacl=${src}/newlib/libc/sys/nacl
++  rm -rf "${sys_nacl}/bits" "${sys_nacl}/sys" "${sys_nacl}/machine"
++  python3 "${NACL_ROOT}/src/trusted/service_runtime/export_header.py" \
++      "${NACL_ROOT}/src/trusted/service_runtime/include" "${sys_nacl}"
++  cp "${NACL_ROOT}/src/untrusted/pthread/pthread.h" \
++     "${NACL_ROOT}/src/untrusted/pthread/semaphore.h" \
++     "${src}/newlib/libc/include/"
++
++  log "Building newlib"
++  mkdir -p "${build}"
++  # newlib 2.1 is older than the C the compiler defaults to.
++  local cflags="-O2 -g -ffunction-sections -fdata-sections -std=gnu89"
++  cflags+=" -Wno-deprecated-non-prototype -Wno-implicit-function-declaration"
++  cflags+=" -Wno-implicit-int -Wno-int-conversion -Wno-return-type"
++  # Constructors and destructors are run from .init_array/.fini_array.
++  cflags+=" -DHAVE_INITFINI_ARRAY"
++  # config.guess of this vintage does not know ppc64le.
++  local build_type=()
++  if [ "$(uname -m)" = ppc64le ]; then
++    build_type=(--build=powerpc64le-unknown-linux-gnu)
++  fi
++  (
++    cd "${build}"
++    "${src}/configure" \
++        "${build_type[@]}" \
++        --target=le32-nacl \
++        --prefix= \
++        CC_FOR_TARGET="${CC}" \
++        AS_FOR_TARGET="${SDK}/bin/${TRIPLE}-as" \
++        AR_FOR_TARGET="${AR}" \
++        RANLIB_FOR_TARGET="${RANLIB}" \
++        NM_FOR_TARGET="${SDK}/bin/${TRIPLE}-nm" \
++        LD_FOR_TARGET="${SDK}/bin/${TRIPLE}-ld" \
++        OBJDUMP_FOR_TARGET="${SDK}/bin/${TRIPLE}-objdump" \
++        STRIP_FOR_TARGET="${SDK}/bin/${TRIPLE}-strip" \
++        CFLAGS_FOR_TARGET="${cflags}" \
++        --disable-newlib-supplied-syscalls \
++        --disable-texinfo \
++        --disable-libgloss \
++        --disable-multilib \
++        --enable-newlib-iconv \
++        --enable-newlib-iconv-from-encodings=UTF-8,UTF-16LE,UCS-4LE,UTF-16,UCS-4 \
++        --enable-newlib-iconv-to-encodings=UTF-8,UTF-16LE,UCS-4LE,UTF-16,UCS-4 \
++        --enable-newlib-io-long-long \
++        --enable-newlib-io-long-double \
++        --enable-newlib-io-c99-formats \
++        --enable-newlib-mb \
++        > "${build}.log" 2>&1
++    make -j "${JOBS}" MAKEINFO=true >> "${build}.log" 2>&1
++    make DESTDIR="${build}/install" MAKEINFO=true install >> "${build}.log" 2>&1
++  )
++  cp -R "${build}/install/le32-nacl/include/." "${SYSROOT}/include/"
++  cp "${build}/install/le32-nacl/lib/"*.a "${SYSROOT}/lib/"
++
++  "${CC}" -O2 -c "${NACL_ROOT}/pnacl/support/setjmp_x86_64.S" \
++      -I"${NACL_ROOT}/pnacl/support" -o "${build}/setjmp.o"
++  "${AR}" rcs "${SYSROOT}/lib/libc.a" "${build}/setjmp.o"
++  # -lc means libnacl plus the C library proper, as in the other NaCl
++  # toolchains.
++  mv "${SYSROOT}/lib/libc.a" "${SYSROOT}/lib/libcrt_common.a"
++  cat > "${SYSROOT}/lib/libc.a" <<'EOF'
++OUTPUT_FORMAT("elf64-x86-64-nacl")
++GROUP ( libnacl.a libcrt_common.a )
++EOF
++  mkdir -p "${SYSROOT}/include/nacl"
++  # libc++ uses this header, which the nacl-libs step also installs.
++  cp -f "${NACL_ROOT}/src/untrusted/nacl/nacl_random.h" \
++      "${SYSROOT}/include/nacl/"
++}
++
++# libnacl, libpthread and the startup files, built from this tree.
++step_nacl_libs() {
++  log "Building the NaCl runtime libraries"
++  (
++    cd "${NACL_ROOT}"
++    scons --mode=nacl saigo=1 platform=x86-64 werror=0 sysinfo=0 \
++        -j "${JOBS}" saigo_newlib_dir="${SDK}" breakpad_install_dir= \
++        install includedir="${SYSROOT}/include" libdir="${SYSROOT}/lib" \
++        > "${WORK}/build-nacl-libs.log" 2>&1
++  )
++}
++
++# libunwind, installed as libgcc_eh.a, libc++abi and libc++.
++#
++# libunwind comes from the LLVM release: the Saigo one defines its shared
++# library even when it is not built, which collides with the static one on
++# a target without shared libraries.  libc++ and libc++abi come from the
++# Saigo tree, which carries the changes needed to build against NaCl's
++# newlib.
++step_cxx() {
++  fetch_llvm
++  fetch_saigo cmake runtimes llvm/cmake llvm/utils/llvm-lit libc \
++      libcxxabi libcxx
++  local common=(
++      -G Ninja
++      -DCMAKE_BUILD_TYPE=Release
++      -DCMAKE_SYSTEM_PROCESSOR=x86_64
++      -DCMAKE_C_COMPILER_WORKS=1
++      -DCMAKE_CXX_COMPILER_WORKS=1
++      -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
++      "-DCMAKE_C_COMPILER=${CC}"
++      "-DCMAKE_CXX_COMPILER=${CXX}"
++      "-DCMAKE_ASM_COMPILER=${CC}"
++      "-DCMAKE_AR=${AR}"
++      "-DCMAKE_RANLIB=${RANLIB}"
++      -DLLVM_INCLUDE_TESTS=OFF
++      -DLLVM_INCLUDE_DOCS=OFF
++      -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=OFF
++  )
++  local flags="-O2 -g -ffunction-sections -fdata-sections"
++
++  # The unwinder finds the unwind tables between the symbols crtbegin.o and
++  # crtend.o define, as on bare metal.
++  log "Building libunwind"
++  local build=${WORK}/build-libunwind
++  rm -rf "${build}"
++  cmake -S "${LLVM_SRC}/runtimes" -B "${build}" "${common[@]}" \
++      -DCMAKE_SYSTEM_NAME=Generic \
++      -DLLVM_ENABLE_RUNTIMES=libunwind \
++      -DCMAKE_C_FLAGS="${flags}" \
++      -DCMAKE_CXX_FLAGS="${flags}" \
++      -DCMAKE_INSTALL_PREFIX="${build}/install" \
++      -DLIBUNWIND_ENABLE_SHARED=OFF \
++      -DLIBUNWIND_IS_BAREMETAL=ON \
++      -DLIBUNWIND_USE_COMPILER_RT=ON \
++      -DLIBUNWIND_INCLUDE_TESTS=OFF \
++      > "${build}.log" 2>&1
++  cmake --build "${build}" -j "${JOBS}" >> "${build}.log" 2>&1
++  cmake --install "${build}" >> "${build}.log" 2>&1
++  # The compiler links libgcc_eh.a into static executables.
++  cp "${build}/install/lib/libunwind.a" "$(clang_libdir)/libgcc_eh.a"
++
++  log "Building libc++ and libc++abi"
++  build=${WORK}/build-libcxx
++  rm -rf "${build}"
++  flags+=" -DHAS_THREAD_LOCAL=1 -D_NEWLIB_VERSION=\\\"2.1.0\\\""
++  flags+=" -D_POSIX_TIMERS=1"
++  cmake -S "${SAIGO_LLVM_SRC}/runtimes" -B "${build}" "${common[@]}" \
++      -DCMAKE_SYSTEM_NAME=nacl \
++      -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" \
++      -DCMAKE_C_FLAGS="${flags}" \
++      -DCMAKE_CXX_FLAGS="${flags}" \
++      -DCMAKE_INSTALL_PREFIX="${build}/install" \
++      -DLLVM_INCLUDE_BENCHMARKS=OFF \
++      -DLIBCXX_INCLUDE_BENCHMARKS=OFF \
++      -DLIBCXX_INCLUDE_TESTS=OFF \
++      -DLIBCXX_ENABLE_SHARED=OFF \
++      -DLIBCXX_ENABLE_FILESYSTEM=OFF \
++      -DLIBCXX_HAS_PTHREAD_API=ON \
++      -DLIBCXX_CXX_ABI=libcxxabi \
++      -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON \
++      -DLIBCXXABI_ENABLE_SHARED=OFF \
++      -DLIBCXXABI_INCLUDE_TESTS=OFF \
++      -DLIBCXXABI_USE_LLVM_UNWINDER=OFF \
++      > "${build}.log" 2>&1
++  ninja -C "${build}" cxx cxxabi >> "${build}.log" 2>&1
++  ninja -C "${build}" install-cxx install-cxxabi install-cxx-headers \
++      >> "${build}.log" 2>&1
++  cp -R "${build}/install/include/." "${SYSROOT}/include/"
++  cp "${build}/install/lib/"*.a "${SYSROOT}/lib/"
++}
++
++# libminidump_generator.a, which lets a nexe write a crash dump of itself.
++#
++# It needs the minidump format headers of Breakpad.  Breakpad's tools for
++# reading minidumps are built for the host too, because the tests use
++# them; they are not part of the SDK.  Both go where SCons looks for
++# Breakpad: toolchain/<os>_x86/breakpad.
++step_minidump() {
++  local src=${WORK}/breakpad-${BREAKPAD_VERSION}
++  local install=$(dirname "${SDK}")/breakpad
++  if [ ! -d "${src}/src/google_breakpad" ]; then
++    log "Fetching Breakpad ${BREAKPAD_VERSION}"
++    curl -sSfL "${BREAKPAD_URL}" | tar -xz -C "${WORK}"
++  fi
++  log "Building the minidump generator"
++  rm -rf "${install}"
++  mkdir -p "${install}/include/breakpad/google_breakpad" "${install}/bin"
++  cp -R "${src}/src/google_breakpad/common" \
++      "${install}/include/breakpad/google_breakpad/"
++  (
++    cd "${NACL_ROOT}"
++    scons --mode=nacl saigo=1 platform=x86-64 werror=0 sysinfo=0 \
++        -j "${JOBS}" saigo_newlib_dir="${SDK}" \
++        breakpad_install_dir="${install}" \
++        install includedir="${SYSROOT}/include" libdir="${SYSROOT}/lib" \
++        > "${WORK}/build-minidump.log" 2>&1
++  )
++
++  if [ ! -x "${src}/src/processor/minidump_stackwalk" ]; then
++    log "Building Breakpad's minidump tools for the host"
++    (
++      cd "${src}"
++      ./configure --disable-tools > "${WORK}/build-breakpad.log" 2>&1
++      # The parts of Breakpad that are not needed here do not all build
++      # everywhere, and minidump_stackwalk is missing an object in its
++      # link with recent compilers.
++      make -k -j "${JOBS}" >> "${WORK}/build-breakpad.log" 2>&1 || true
++      make -j "${JOBS}" src/processor/minidump_stackwalk \
++          "LIBS=${src}/src/processor/fast_source_line_resolver.o ${src}/src/processor/module_comparer.o ${src}/src/processor/module_serializer.o" \
++          >> "${WORK}/build-breakpad.log" 2>&1 || true
++    )
++  fi
++  local tool
++  for tool in minidump_dump minidump_stackwalk; do
++    if [ -x "${src}/src/processor/${tool}" ]; then
++      cp "${src}/src/processor/${tool}" "${install}/bin/"
++    else
++      echo "warning: ${tool} was not built; tests will not check dumps" >&2
++    fi
++  done
++}
++
++if [ $# -eq 0 ]; then
++  set -- compiler binutils tools builtins newlib nacl-libs cxx minidump
++fi
++for step in "$@"; do
++  "step_${step//-/_}"
++done
++log "Done: ${SDK}"
+diff --git a/tools/x86_64_sdk/crtbegin.c b/tools/x86_64_sdk/crtbegin.c
+new file mode 100644
+index 000000000..fee39215c
+--- /dev/null
++++ b/tools/x86_64_sdk/crtbegin.c
+@@ -0,0 +1,20 @@
++/*
++ * Copyright (c) 2026 The Native Client Authors. All rights reserved.
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file.
++ */
++
++/*
++ * crtbegin.o for x86-64 nexes.  The unwinder (libunwind, installed as
++ * libgcc_eh.a) finds the unwind tables of the nexe between
++ * __eh_frame_start, defined here, and __eh_frame_end, defined in crtend.o.
++ * The linker puts the .eh_frame of the objects in between those two.
++ */
++
++void *__dso_handle = 0;
++
++__asm__(".section .eh_frame,\"a\",@progbits\n"
++        ".globl __eh_frame_start\n"
++        ".hidden __eh_frame_start\n"
++        "__eh_frame_start:\n"
++        ".previous\n");
+diff --git a/tools/x86_64_sdk/crtend.c b/tools/x86_64_sdk/crtend.c
+new file mode 100644
+index 000000000..5b59444b0
+--- /dev/null
++++ b/tools/x86_64_sdk/crtend.c
+@@ -0,0 +1,17 @@
++/*
++ * Copyright (c) 2026 The Native Client Authors. All rights reserved.
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file.
++ */
++
++/*
++ * crtend.o for x86-64 nexes: the end of the unwind tables (see crtbegin.c),
++ * followed by the zero terminator of .eh_frame.
++ */
++
++__asm__(".section .eh_frame,\"a\",@progbits\n"
++        ".globl __eh_frame_end\n"
++        ".hidden __eh_frame_end\n"
++        "__eh_frame_end:\n"
++        ".long 0\n"
++        ".previous\n");

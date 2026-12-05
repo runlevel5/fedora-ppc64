@@ -1,0 +1,339 @@
+From 006c168d69055c9ffd5667c610042cadef5ebfbd Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 5 Dec 2026 18:26:47 +1100
+Subject: [PATCH] Add native NaCl sandboxes for arm64 and ppc64el on Linux
+
+With DAEMON_NACL_NATIVE, on by default on arm64 and ppc64el Linux, the
+engine runs nexe built for the host architecture in the NaCl sandbox of
+that architecture, instead of armhf nexe on arm64 or amd64 nexe under
+Box64 on ppc64el.
+
+The game modules are built with the SDK of that sandbox, given as
+SAIGOSDK_DIR. Its compilers are a stock GCC (ppc64el) and Clang (arm64)
+behind wrappers, so NaCl is recognized by __native_client__ and the
+nexe are built directly whatever the compiler, as with Saigo.
+
+Only the 32-bit runtimes use the bootstrap helper, and the armhf
+qualification workaround only applies to the armhf loader.
+
+When the loaded paks have no module for the architecture, as with paks
+built for the upstream NaCl architectures, the one installed next to
+the engine is used, with a warning.
+---
+ cmake/DaemonGame.cmake                        |  9 ++++-
+ cmake/DaemonNaclArchitecture.cmake            | 19 ++++++++-
+ cmake/DaemonNaclFlags.cmake                   | 11 ++++-
+ cmake/Yokai/Detection/System.c                |  2 +-
+ cmake/cross-toolchain-saigo-arm64.cmake       | 28 +++++++++++++
+ cmake/cross-toolchain-saigo-ppc64el.cmake     | 28 +++++++++++++
+ .../native_client/src/include/nacl_base.h     |  2 +
+ .../src/trusted/service_runtime/nacl_config.h | 40 +++++++++++++++++++
+ src/engine/framework/VirtualMachine.cpp       | 19 ++++++++-
+ 9 files changed, 150 insertions(+), 8 deletions(-)
+ create mode 100644 cmake/cross-toolchain-saigo-arm64.cmake
+ create mode 100644 cmake/cross-toolchain-saigo-ppc64el.cmake
+
+diff --git a/cmake/DaemonGame.cmake b/cmake/DaemonGame.cmake
+index 82843db6..699cd9dc 100644
+--- a/cmake/DaemonGame.cmake
++++ b/cmake/DaemonGame.cmake
+@@ -84,6 +84,11 @@ if (NOT GAME_BUILD_SUBINVOCATION)
+ 
+ 	set(NACL_ALL_TARGETS "amd64" "i686" "armhf")
+ 
++	if (DAEMON_NACL_NATIVE)
++		# The SDK of a native sandbox only builds nexe for its architecture.
++		set(NACL_ALL_TARGETS "${YOKAI_TARGET_ARCH_NAME}")
++	endif()
++
+ 	if (HAS_NACL_SDK)
+ 		include(DaemonNaclArchitecture)
+ 
+@@ -279,7 +284,7 @@ function(GAMEMODULE)
+ 		set(NACL_VMS_PROJECTS ${NACL_VMS_PROJECTS} PARENT_SCOPE)
+ 	elseif (GAME_BUILD_SUBINVOCATION)
+ 		if (BUILD_GAME_NACL)
+-			if (YOKAI_CXX_COMPILER_SAIGO)
++			if (NOT YOKAI_CXX_COMPILER_PNACL)
+ 				set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+ 			else()
+ 				# Put the .nexe and .pexe files in the same directory as the engine.
+@@ -288,7 +293,7 @@ function(GAMEMODULE)
+ 
+ 			buildGameModule("nacl")
+ 
+-			if (YOKAI_CXX_COMPILER_SAIGO)
++			if (NOT YOKAI_CXX_COMPILER_PNACL)
+ 				include(DaemonSaigoFinalize)
+ 
+ 				# Finalize NaCl executables for supported architectures.
+diff --git a/cmake/DaemonNaclArchitecture.cmake b/cmake/DaemonNaclArchitecture.cmake
+index 4bd140ea..955318ae 100644
+--- a/cmake/DaemonNaclArchitecture.cmake
++++ b/cmake/DaemonNaclArchitecture.cmake
+@@ -50,16 +50,31 @@ function(daemon_detect_nacl_arch target_arch)
+ 			add_nacl_arch("${target_arch}")
+ 		endif()
+ 
++		set(native_usage "arm64" "ppc64el")
+ 		set(armhf_usage "arm64" "armel")
+ 		set(box64_usage "ppc64el" "riscv64" "loong64")
+ 
+-		if ("${target_arch}" IN_LIST armhf_usage)
++		if ("${target_arch}" IN_LIST native_usage)
++			# Those architectures have a NaCl sandbox of their own, which runs nexe
++			# built for them, instead of the armhf sandbox on arm64 or the amd64 one
++			# under Box64 on ppc64el. The loader, IRT and nexe must be built for it:
++			# set SAIGOSDK_DIR to the SDK of that sandbox.
++			option(DAEMON_NACL_NATIVE "Use the native NaCl sandbox of this architecture" ON)
++		endif()
++
++		if ("${target_arch}" IN_LIST native_usage AND DAEMON_NACL_NATIVE)
++			set(native_enabled ON)
++			add_nacl_arch("${target_arch}")
++			add_definitions(-DDAEMON_NACL_NATIVE)
++		elseif ("${target_arch}" IN_LIST armhf_usage)
+ 			# Load 32-bit armhf nexe on 64-bit arm64 engine on Linux with multiarch.
+ 			# The nexe is system agnostic so there should be no difference with armel.
+ 			add_nacl_multilib_arch("armhf")
+ 		endif()
+ 
+-		if ("${target_arch}" IN_LIST box64_usage)
++		if (native_enabled)
++			# Neither Box64 nor its workaround below.
++		elseif ("${target_arch}" IN_LIST box64_usage)
+ 			# Note: currently you must manually install alongside the engine the NaCl runtime
+ 			# files from the linux-amd64-default deps package:
+ 			# - nacl_loader, renamed to nacl_loader-amd64
+diff --git a/cmake/DaemonNaclFlags.cmake b/cmake/DaemonNaclFlags.cmake
+index cbdc4b5a..382aab6e 100644
+--- a/cmake/DaemonNaclFlags.cmake
++++ b/cmake/DaemonNaclFlags.cmake
+@@ -29,13 +29,18 @@
+ if (YOKAI_TARGET_SYSTEM_NACL)
+ 	# Build nexe binary.
+ 
+-	if (YOKAI_CXX_COMPILER_SAIGO)
++	# Saigo and the compilers of the native sandboxes build nexe directly.
++	if (NOT YOKAI_CXX_COMPILER_PNACL)
+ 		if (YOKAI_TARGET_ARCH_AMD64)
+ 			add_definitions(-DNACL_BUILD_ARCH=x86 -DNACL_BUILD_SUBARCH=64)
+ 		elseif (YOKAI_TARGET_ARCH_I686)
+ 			add_definitions(-DNACL_BUILD_ARCH=x86 -DNACL_BUILD_SUBARCH=32)
+ 		elseif (YOKAI_TARGET_ARCH_ARMHF)
+ 			add_definitions(-DNACL_BUILD_ARCH=arm)
++		elseif (YOKAI_TARGET_ARCH_ARM64)
++			add_definitions(-DNACL_BUILD_ARCH=arm64 -DNACL_BUILD_SUBARCH=64)
++		elseif (YOKAI_TARGET_ARCH_PPC64EL)
++			add_definitions(-DNACL_BUILD_ARCH=ppc64le -DNACL_BUILD_SUBARCH=64)
+ 		else()
+ 			message(FATAL_ERROR "Unsupported architecture ${NACL_TARGET}")
+ 		endif()
+@@ -64,6 +69,10 @@ else()
+ 		add_definitions(-DNACL_BUILD_ARCH=x86 -DNACL_BUILD_SUBARCH=32)
+ 	elseif (YOKAI_TARGET_ARCH_ARMHF)
+ 		add_definitions(-DNACL_BUILD_ARCH=arm)
++	elseif (YOKAI_TARGET_ARCH_ARM64)
++		add_definitions(-DNACL_BUILD_ARCH=arm64 -DNACL_BUILD_SUBARCH=64)
++	elseif (YOKAI_TARGET_ARCH_PPC64EL)
++		add_definitions(-DNACL_BUILD_ARCH=ppc64le -DNACL_BUILD_SUBARCH=64)
+ 	else()
+ 		# NaCl does not support this architecture natively, but these defines must
+ 		# be set because nacl_config.h is included unconditionally. Use dummy x86
+diff --git a/cmake/Yokai/Detection/System.c b/cmake/Yokai/Detection/System.c
+index a7f3a50f..f960dfc5 100644
+--- a/cmake/Yokai/Detection/System.c
++++ b/cmake/Yokai/Detection/System.c
+@@ -41,7 +41,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
+ #if defined(__wasm__) || defined(__wasm) || defined(__wasm32) || defined(__wasi__)
+ 	#pragma message(REPORT_NAME("Wasm"))
+-#elif defined(__pnacl__) || defined(__saigo__) || defined(NACLENTRYALIGN)
++#elif defined(__pnacl__) || defined(__saigo__) || defined(NACLENTRYALIGN) || defined(__native_client__)
+ 	#pragma message(REPORT_NAME("NaCl"))
+ #elif defined(__WINNT__) || defined(__WINNT) || defined(WINNT) \
+ || defined(__WIN64__) || defined(__WIN64) || defined(_WIN64) || defined(WIN64) \
+diff --git a/cmake/cross-toolchain-saigo-arm64.cmake b/cmake/cross-toolchain-saigo-arm64.cmake
+new file mode 100644
+index 00000000..5ad8bdbe
+--- /dev/null
++++ b/cmake/cross-toolchain-saigo-arm64.cmake
+@@ -0,0 +1,28 @@
++# Daemon BSD Source Code
++# Copyright (c) 2026, Daemon Developers
++# All rights reserved.
++#
++# Redistribution and use in source and binary forms, with or without
++# modification, are permitted provided that the following conditions are met:
++# * Redistributions of source code must retain the above copyright
++# notice, this list of conditions and the following disclaimer.
++# * Redistributions in binary form must reproduce the above copyright
++# notice, this list of conditions and the following disclaimer in the
++# documentation and/or other materials provided with the distribution.
++# * Neither the name of the Daemon developers nor the
++# names of its contributors may be used to endorse or promote products
++# derived from this software without specific prior written permission.
++#
++# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
++# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++# DISCLAIMED. IN NO EVENT SHALL DAEMON DEVELOPERS BE LIABLE FOR ANY
++# DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++# (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++# LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
++# ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++# SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++set(SAIGO_ARCH "aarch64")
++include("${CMAKE_CURRENT_LIST_DIR}/cross-toolchain-saigo-common.cmake")
+diff --git a/cmake/cross-toolchain-saigo-ppc64el.cmake b/cmake/cross-toolchain-saigo-ppc64el.cmake
+new file mode 100644
+index 00000000..e6cf18d2
+--- /dev/null
++++ b/cmake/cross-toolchain-saigo-ppc64el.cmake
+@@ -0,0 +1,28 @@
++# Daemon BSD Source Code
++# Copyright (c) 2026, Daemon Developers
++# All rights reserved.
++#
++# Redistribution and use in source and binary forms, with or without
++# modification, are permitted provided that the following conditions are met:
++# * Redistributions of source code must retain the above copyright
++# notice, this list of conditions and the following disclaimer.
++# * Redistributions in binary form must reproduce the above copyright
++# notice, this list of conditions and the following disclaimer in the
++# documentation and/or other materials provided with the distribution.
++# * Neither the name of the Daemon developers nor the
++# names of its contributors may be used to endorse or promote products
++# derived from this software without specific prior written permission.
++#
++# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
++# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++# DISCLAIMED. IN NO EVENT SHALL DAEMON DEVELOPERS BE LIABLE FOR ANY
++# DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++# (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++# LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
++# ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++# SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++set(SAIGO_ARCH "powerpc64le")
++include("${CMAKE_CURRENT_LIST_DIR}/cross-toolchain-saigo-common.cmake")
+diff --git a/libs/nacl/native_client/src/include/nacl_base.h b/libs/nacl/native_client/src/include/nacl_base.h
+index 81707347..8191c851 100644
+--- a/libs/nacl/native_client/src/include/nacl_base.h
++++ b/libs/nacl/native_client/src/include/nacl_base.h
+@@ -70,6 +70,8 @@
+ #define NACL_x86  1
+ #define NACL_arm  2
+ #define NACL_mips 3
++#define NACL_arm64 5
++#define NACL_ppc64le 6
+ 
+ /*****************************************************************************
+  * Architecture name encodings.
+diff --git a/libs/nacl/native_client/src/trusted/service_runtime/nacl_config.h b/libs/nacl/native_client/src/trusted/service_runtime/nacl_config.h
+index 3d9cb0df..5f870391 100644
+--- a/libs/nacl/native_client/src/trusted/service_runtime/nacl_config.h
++++ b/libs/nacl/native_client/src/trusted/service_runtime/nacl_config.h
+@@ -280,6 +280,46 @@
+  */
+ # define NACL_CALLEE_SAVE_LIST {r4, r5, r6, r7, r8, r9, r10, fp, sp}
+ 
++#elif NACL_ARCH(NACL_BUILD_ARCH) == NACL_arm64
++
++# define NACL_ELF_E_MACHINE       EM_AARCH64
++/* The arm64 sandbox has no instruction bundles. */
++# define NACL_BLOCK_SHIFT         (2)
++
++# define NACL_NOOP_OPCODE         0xd503201f  /* nop */
++# define NACL_HALT_OPCODE         0xd4200000  /* brk #0 */
++# define NACL_HALT_LEN            4           /* length of halt instruction */
++# define NACL_HALT_WORD           NACL_HALT_OPCODE
++
++# define NACL_TRAMPRET_FIX        (-0x28)
++# define NACL_USERRET_FIX         (-0x20)
++# define NACL_SYSARGS_FIX         (-0x18)
++# define NACL_STACK_ALIGN_MASK    (0xf)
++# define NACL_STACK_ARGS_SIZE     (0)
++# define NACL_STACK_GETS_ARG      (0)
++# define NACL_STACK_PAD_BELOW_ALIGN (0)
++# define NACL_STACK_RED_ZONE      (0)
++
++#elif NACL_ARCH(NACL_BUILD_ARCH) == NACL_ppc64le
++
++# define NACL_ELF_E_MACHINE       EM_PPC64
++/* The ppc64le sandbox has no instruction bundles. */
++# define NACL_BLOCK_SHIFT         (2)
++
++# define NACL_NOOP_OPCODE         0x60000000  /* nop */
++# define NACL_HALT_OPCODE         0x7fe00008  /* trap */
++# define NACL_HALT_LEN            4           /* length of halt instruction */
++# define NACL_HALT_WORD           NACL_HALT_OPCODE
++
++# define NACL_TRAMPRET_FIX        (-0x28)
++# define NACL_USERRET_FIX         (-0x20)
++# define NACL_SYSARGS_FIX         (-0x18)
++# define NACL_STACK_ALIGN_MASK    (0xf)
++# define NACL_STACK_ARGS_SIZE     (0)
++# define NACL_STACK_GETS_ARG      (0)
++# define NACL_STACK_PAD_BELOW_ALIGN (0)
++# define NACL_STACK_RED_ZONE      (512)
++
+ #elif NACL_ARCH(NACL_BUILD_ARCH) == NACL_mips
+ 
+ # undef  NACL_KERN_STACK_SIZE        // Mips needs 128k pthread stack size
+diff --git a/src/engine/framework/VirtualMachine.cpp b/src/engine/framework/VirtualMachine.cpp
+index 0ade12a9..0dce02ca 100644
+--- a/src/engine/framework/VirtualMachine.cpp
++++ b/src/engine/framework/VirtualMachine.cpp
+@@ -331,7 +331,7 @@ static std::pair<Sys::OSHandle, IPC::Socket> InternalLoadModule(std::pair<IPC::S
+ 		Sys::Error("VM: failed to construct posix_spawn_file_actions_t");
+ 	}
+ 
+-#if defined(DAEMON_NACL_RUNTIME_LINUX) && defined(YOKAI_ARCH_ARM64)
++#if defined(DAEMON_NACL_RUNTIME_LINUX) && defined(YOKAI_ARCH_ARM64) && !defined(DAEMON_NACL_NATIVE)
+ 	char* emptyEnv[] = { const_cast<char*>("LD_LIBRARY_PATH=lib-armhf"), nullptr };
+ 
+ 	if (0 != posix_spawn_file_actions_addchdir_np(&fileActions, FS::GetLibPath().c_str())) {
+@@ -476,6 +476,19 @@ static std::pair<Sys::OSHandle, IPC::Socket> CreateNaClVM(std::pair<IPC::Socket,
+ 
+ 	std::string modulePath;
+ 
++#if defined(DAEMON_NACL_NATIVE)
++	// Paks built for the architectures of the upstream NaCl do not have a
++	// module for this one. Use the one installed with the engine then: it
++	// runs in the same sandbox, but it only works if it was built from the
++	// same game code as the modules of the paks.
++	if (extract && !FS::PakPath::LocateFile(moduleName)
++	    && FS::RawPath::FileExists(FS::Path::Build(libPath, moduleName))) {
++		Log::Warn("VM: the loaded paks have no %s, using the one in %s. "
++		          "It may not match the game the paks were made for.", moduleName, libPath);
++		extract = false;
++	}
++#endif // defined(DAEMON_NACL_NATIVE)
++
+ 	// Extract the nexe from the pak so that nacl_loader can load it
+ 	if (extract) {
+ 		try {
+@@ -518,8 +531,9 @@ static std::pair<Sys::OSHandle, IPC::Socket> CreateNaClVM(std::pair<IPC::Socket,
+ 
+ #if defined(DAEMON_NACL_RUNTIME_LINUX)
+ 	std::string bootstrapPath;
++	// Only the 32-bit runtimes need it to reserve their address space.
+ 	// Mutually exclusive with box64 since the NaCl arch is amd64 there.
+-	bool useBootstrap = arch != "amd64";
++	bool useBootstrap = arch == "i686" || arch == "armhf";
+ 
+ 	if (useBootstrap) {
+ 		CheckMinAddressSysctlTooLarge();
+@@ -548,6 +562,7 @@ static std::pair<Sys::OSHandle, IPC::Socket> CreateNaClVM(std::pair<IPC::Socket,
+ #if defined(DAEMON_NACL_RUNTIME_LINUX) && (defined(YOKAI_ARCH_ARM64) || defined(YOKAI_ARCH_ARMHF))
+ 	if (enableQualification
+ 	&& !useBox64
++	&& arch == "armhf"
+ 	&& workaround_naclArchitecture_arm64_disableQualification.Get()) {
+ 		/* This is required to run armhf NaCl loader on arm64 kernel
+ 		otherwise nexe loading fails with this message:
