@@ -15,8 +15,6 @@
   Unvanquished release, as built by upstream from
   [UnvanquishedAssets](https://github.com/UnvanquishedAssets/UnvanquishedAssets),
   installed in `/usr/share/unvanquished/pkg`. Built in COPR (about 500 MB).
-  The Chasm map is left out: one of its sounds is CC BY-NC.
-  `unvanquished-download-paks` fetches it into the home directory.
 
 The engine loads the base package of `unvanquished`
 (`unvanquished_0.56.2.<date>.dpk`, packed from git) rather than the
