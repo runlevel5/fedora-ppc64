@@ -132,7 +132,7 @@ BuildRequires:  flite-devel
 BuildRequires:  gettext
 BuildRequires:  gi-docgen
 BuildRequires:  git
-BuildRequires:  openpgpverify
+BuildRequires:  gnupg2
 BuildRequires:  gperf
 BuildRequires:  hyphen-devel
 BuildRequires:  libatomic
@@ -345,7 +345,13 @@ The javascriptcoregtk4.1-devel package contains libraries, build data, and heade
 files for developing applications that use JavaScript engine from webkit2gtk-4.1.
 
 %prep
-%{openpgpverify} --keyring='%{SOURCE2}' --signature='%{SOURCE1}' --data='%{SOURCE0}'
+# Some releases are signed with Adrián Pérez's DSA-1024 key, which the
+# crypto policy %%{openpgpverify} follows rejects. gpgv still checks it.
+export GNUPGHOME=$(mktemp -d)
+gpg --dearmor < '%{SOURCE2}' > "$GNUPGHOME/webkitgtk-keys.gpg"
+gpgv --keyring "$GNUPGHOME/webkitgtk-keys.gpg" '%{SOURCE1}' '%{SOURCE0}'
+rm -rf "$GNUPGHOME"
+unset GNUPGHOME
 %autosetup -p1 -n webkitgtk-%{version}
 
 %build
@@ -569,6 +575,8 @@ popd
 - Apply the ppc64le patch series of the webkitgtk-2.54.4-ppc64 release (the
   same eight patches, refreshed for 2.54.4)
 - Drop the WebKitWebViewBase.cpp build fix, which 2.54.4 includes
+- Check the signature with gpgv: 2.54.4 is signed with a DSA-1024 key, which
+  the system crypto policy does not accept
 
 * Fri Nov 27 2026 Trung Le <8@tle.id.au> - 2.54.3-2
 - Rebase on Fedora's webkitgtk 2.54.3-2: backport the upstream build fix for
