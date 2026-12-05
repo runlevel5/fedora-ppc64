@@ -1,0 +1,29 @@
+--- a/tools/arm64_sdk/build_sdk.sh
++++ b/tools/arm64_sdk/build_sdk.sh
+@@ -95,6 +95,11 @@
+ 
+ fetch_newlib() {
+   NEWLIB_SRC=${WORK}/nacl-newlib
++  # Sources unpacked there without git, from an archive of the same
++  # revision, are used as they are.
++  if [ -d "${NEWLIB_SRC}/newlib" ] && [ ! -e "${NEWLIB_SRC}/.git" ]; then
++    return
++  fi
+   if [ ! -d "${NEWLIB_SRC}/.git" ]; then
+     log "Fetching nacl-newlib"
+     git clone -q "${NEWLIB_URL}" "${NEWLIB_SRC}"
+@@ -184,8 +189,12 @@
+   local src=${WORK}/newlib-src
+   local build=${WORK}/build-newlib
+   rm -rf "${src}" "${build}"
+-  git -C "${NEWLIB_SRC}" worktree prune
+-  git -C "${NEWLIB_SRC}" worktree add -q --detach "${src}" "${NEWLIB_REVISION}"
++  if [ -e "${NEWLIB_SRC}/.git" ]; then
++    git -C "${NEWLIB_SRC}" worktree prune
++    git -C "${NEWLIB_SRC}" worktree add -q --detach "${src}" "${NEWLIB_REVISION}"
++  else
++    cp -R "${NEWLIB_SRC}" "${src}"
++  fi
+   # Files that replace or add to the newlib sources.
+   cp -R "${SCRIPT_DIR}/newlib-overrides/." "${src}/"
+ 
