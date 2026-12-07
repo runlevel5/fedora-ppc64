@@ -11,23 +11,23 @@
 %endif
 
 # Upstream release this package is built from.
-%global upstream_tag v0.1-12640
-%global upstream_dir 0.1-12640
-%global upstream_commit bb4e9ac5e6b3872126dc76f1fe4f46169c96b082
-%global upstream_date 20261107
-%global upstream_date_iso 2026-11-07T01:17:36+10:00
+%global upstream_tag v0.1-12870
+%global upstream_dir 0.1-12870
+%global upstream_commit 2c79bd36a705b3b08ac7761257bbcff71bfc27ec
+%global upstream_date 20261125
+%global upstream_date_iso 2026-11-25T22:37:48+10:00
 
 # PPC64LE host support, VSX GSVector and the ppc64le recompiler (Power ISA
 # 2.07, so POWER8 and later), applied as one squashed patch from our release.
-%global ppc64_release v0.1-12640-ppc64
+%global ppc64_release v0.1-12870-ppc64
 %global scm_branch ppc64le
 
 # Bundled: not in Fedora, built differently (no SoundTouch C wrapper), or a
 # fork with API that Fedora's lacks (shaderc). Versions match upstream's
-# dependency pack (duckstation/dependencies, release-20261105).
+# dependency pack (duckstation/dependencies, release-20261125).
 %global libbacktrace_commit 6f8310e238fc3ce68f42f391cbe93fd156bb2c23
 %global cpuinfo_commit d236f716399426388eb302236d0f3168ed83834a
-%global spirv_cross_tag vulkan-sdk-1.4.357.0
+%global spirv_cross_tag vulkan-sdk-1.4.363.0
 %global shaderc_commit 4984f691acbbb22d5b11b786330c4b6e6c4a9820
 %global discord_rpc_commit cc59d26d1d628fbd6527aac0ac1d6301f4978b92
 %global soundtouch_commit 463ade388f3a51da078dc9ed062bf28e4ba29da7
@@ -40,7 +40,7 @@
 %global _cmake_skip_rpath %{nil}
 
 Name:           duckstation
-Version:        0.1.12640
+Version:        0.1.12870
 Release:        1%{?dist}
 Summary:        PlayStation 1 emulator
 # DuckStation: CC-BY-NC-ND-4.0
@@ -63,6 +63,9 @@ Source6:        https://github.com/stenzek/soundtouch/archive/%{soundtouch_commi
 # Replaces CMakeModules/DuckStationDependencies.cmake: use Fedora's libraries
 # and the bundled ones above instead of upstream's prebuilt dependency pack.
 Source10:       DuckStationDependencies.cmake
+# AppStream metadata template, from upstream v0.1-12640: upstream has since
+# removed it along with the AppImage's metainfo.
+Source11:       org.duckstation.DuckStation.metainfo.xml.in
 # The ppc64le port, squashed from the ppc64le-jit branch. Must apply first:
 # the patches below are on top of it.
 Patch0:         https://github.com/runlevel5/duckstation-ppc64/releases/download/%{ppc64_release}/%{name}-%{upstream_tag}-ppc64le.patch
@@ -74,14 +77,11 @@ Patch2:         duckstation-sqlite-soname.patch
 # fastjmp.cpp is only a top-level asm() block, which GCC LTO drops from the
 # static library's symbol table: build it without LTO.
 Patch3:         duckstation-fastjmp-no-lto.patch
-# Upstream refuses to start when installed under /usr/, failing with an empty
-# "Process Startup Failed" message box.
-Patch4:         duckstation-allow-usr.patch
 # Updates come from the package manager, and upstream publishes no ppc64le
 # build: the startup update check fails with "Asset not found".
-Patch5:         duckstation-no-updater.patch
+Patch4:         duckstation-no-updater.patch
 # The About dialog has a fixed size and cuts off the version suffix.
-Patch6:         duckstation-about-version-wrap.patch
+Patch5:         duckstation-about-version-wrap.patch
 
 # Other architectures have upstream builds.
 ExclusiveArch:  ppc64le
@@ -207,7 +207,7 @@ EOF
 sed -e 's/@GIT_VERSION@/%{upstream_tag}/' \
     -e 's/@GIT_DATE@/%(d=%{upstream_date}; echo ${d:0:4}-${d:4:2}-${d:6:2})/' \
     -e 's/@GIT_HASH@/%{upstream_commit}/' \
-    scripts/appimage/org.duckstation.DuckStation.metainfo.xml.in \
+    %{SOURCE11} \
     > org.duckstation.DuckStation.metainfo.xml
 
 
@@ -327,6 +327,17 @@ appstream-util validate-relax --nonet \
 
 
 %changelog
+* Mon Dec 07 2026 Trung Lê <trung.le@ruby-journal.com> - 0.1.12870-1
+- Update to upstream v0.1-12870 with the ppc64le patch from our
+  v0.1-12870-ppc64 release.
+- ppc64le recompiler: support the new idle loop fast forward, which passes a
+  pointer to its helper.
+- Update the bundled SPIRV-Cross to vulkan-sdk-1.4.363.0, as in upstream's
+  release-20261125 dependency pack.
+- Drop the patch for running from /usr: upstream no longer refuses to.
+- Always look for X11 and Wayland: upstream removed the options for them.
+- Carry the AppStream metadata template, which upstream removed.
+
 * Tue Nov 24 2026 Trung Lê <trung.le@ruby-journal.com> - 0.1.12640-1
 - Update to upstream v0.1-12640 with the ppc64le patch from our
   v0.1-12640-ppc64 release.
