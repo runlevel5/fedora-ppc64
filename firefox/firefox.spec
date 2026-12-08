@@ -151,7 +151,7 @@ ExcludeArch: i686
 %if %{?system_nss}
 %global nspr_version 4.38.2
 %global nspr_build_version %{nspr_version}
-%global nss_version 3.133
+%global nss_version 3.134
 %global nss_build_version %{nss_version}
 %endif
 
@@ -195,7 +195,7 @@ ExcludeArch: i686
 
 Summary:        Mozilla Firefox Web browser
 Name:           firefox
-Version:        161.0
+Version:        162.0
 # The ppc64le build targets POWER9 and newer; the suffix keeps it apart from
 # Fedora's POWER8 baseline build.
 %ifarch ppc64le
@@ -208,7 +208,7 @@ URL:            https://www.mozilla.org/firefox/
 License:        LicenseRef-Callaway-MPLv1.1 OR GPL-2.0-or-later OR LicenseRef-Callaway-LGPLv2+
 Source0:        https://archive.mozilla.org/pub/firefox/releases/%{version}%{?pre_version}/source/firefox-%{version}%{?pre_version}.source.tar.xz
 %if %{with langpacks}
-Source1:        https://src.fedoraproject.org/repo/pkgs/rpms/firefox/firefox-langpacks-161.0-20261123.tar.xz/sha512/137f15f1cde800d7ebdab394f0596892645245c8f0323816a8b74da8f00fbbc25660488340dfd29de1440f1c2346b30b8de71ecfbecd84e5b7dfd721a58d1a5b/firefox-langpacks-%{version}%{?pre_version}-20261123.tar.xz
+Source1:        https://src.fedoraproject.org/repo/pkgs/rpms/firefox/firefox-langpacks-162.0-20261204.tar.xz/sha512/2f413199ff98ef68299d1c4260f738965dce9107e397517735bdb8979cf4582f75df1704bc03995e4ce3121dcba96c39615b39d7d43429940ccdf38ce4eaf60c/firefox-langpacks-%{version}%{?pre_version}-20261204.tar.xz
 %endif
 Source2:        https://src.fedoraproject.org/repo/pkgs/rpms/firefox/cbindgen-vendor.tar.xz/sha512/e97889b3ee36332f922c19200ecfb46c708db086f0a762d3c5580fafdf90d808da923dbdba64809c018932fac88564531387b245f3542d41c7930251ba505b94/cbindgen-vendor.tar.xz
 Source3:        https://src.fedoraproject.org/repo/pkgs/rpms/firefox/dump_syms-vendor.tar.xz/sha512/e57a59d8e46c742cdd671dd23f3c51361e226b8b8a39e19f0718859e129b640b638a1177ac470f5ad23058f37920f5bc439eff978d8baad8c167add8be44ba3e/dump_syms-vendor.tar.xz
@@ -245,9 +245,13 @@ Source47:       org.mozilla.firefox.desktop
 Source48:       org.mozilla.firefox.appdata.xml.in
 Source49:       wasi.patch.template
 # Created by:
-# git clone --recursive https://github.com/WebAssembly/wasi-sdk.git
-# cd wasi-sdk && git-archive-all --force-submodules wasi-sdk-30.tar.gz
-Source50:       https://src.fedoraproject.org/repo/pkgs/rpms/firefox/wasi-sdk-30.tar.gz/sha512/c08b2ddb5d5cf5b48c5baba80c65c485a3049b473d2f2dd2babb402243a7709633c695dfee5f9cbba52fa25ad832f02f3b73d9ba1141c4d44dc30db70292a04d/wasi-sdk-30.tar.gz
+#git clone --recursive https://github.com/WebAssembly/wasi-sdk.git --depth 1 --branch wasi-sdk-30 wasi-sdk-30
+#rm -rf wasi-sdk-30/.git
+#cd wasi-sdk-30/src/llvm-project/
+#rm -rf bolt clang-tools-extra clang cross-project-tests flang flang-rt libclc libunwind lld lldb llvm-libgcc mlir offload openmp polly llvm/benchmarks llvm/bindings llvm/docs llvm/examples llvm/include llvm/lib llvm/test llvm/tools llvm/unittests
+#cd -
+#tar -cJf wasi-sdk-30.tar.xz wasi-sdk-30
+Source50:       https://src.fedoraproject.org/repo/pkgs/rpms/firefox/wasi-sdk-30.tar.xz/sha512/8142b767a50d1358d868132bf539a271548295a946c70ad99fb055ecaf01dca5d897f07b35bdf481693e9764113879ad37ad3f7b8806befb84727d20038d86c9/wasi-sdk-30.tar.xz
 
 # Build patches
 Patch44:        build-arm-libopus.patch
@@ -255,7 +259,6 @@ Patch71:        0001-GLIBCXX-fix-for-GCC-12.patch
 Patch78:        firefox-i686-build.patch
 Patch80:        wasi.patch
 Patch85:        build-wasm32-wasip1.patch
-Patch90:        pgo-simple-programs-2.patch
 
 # Fedora specific patches
 Patch215:        firefox-enable-addons.patch
@@ -276,8 +279,9 @@ Patch600:        pgo.patch
 Patch602:        mozilla-1516803.patch
 Patch603:        firefox-gcc-always-inline.patch
 Patch604:        0001-Bug-2085342-Hash-the-little-endian-ICU-data-in-icu_d.patch
+Patch605:        pgo-simple-programs-2.patch
 
-# PPC64LE JIT backend and VSX ports, https://github.com/runlevel5/firefox-ppc64 160.0.1
+# PPC64LE JIT backend and VSX ports, https://github.com/runlevel5/firefox-ppc64 162.0
 Patch700:        ppc64-001-build-ppc-baseline-probe.patch
 Patch701:        ppc64-002-skia-vsx-le.patch
 Patch702:        ppc64-003-libwebp-vsx-le.patch
@@ -571,7 +575,6 @@ This package contains results of tests executed during build.
 cat %{SOURCE49} | sed -e "s|LIBCLANG_RT_PLACEHOLDER|`pwd`/wasi-sdk-30/build/sysroot/install/wasi-resource-dir/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a|" > wasi.patch
 patch -p1 -b --suffix .wasi < wasi.patch
 %endif
-%patch -P90 -p2 -b .pgo-simple
 
 # Fedora patches
 %patch -P215 -p1 -b .addons
@@ -586,12 +589,13 @@ patch -p1 -b --suffix .wasi < wasi.patch
 # PGO patches
 %if %{build_with_pgo}
 %if !%{with build_with_clang}
-%patch -P600 -p2 -b .pgo
+%patch -P600 -p1 -b .pgo
 %patch -P602 -p1 -b .1516803
 %endif
 %endif
 %patch -P603 -p1 -b .inline
 %patch -P604 -p1 -b .0001-Bug-2085342-Hash-the-little-endian-ICU-data-in-icu-d
+%patch -P605 -p1 -b .pgo-simple-programs
 
 %ifarch ppc64le
 %patch -P700 -p1 -b .ppc64-001
@@ -805,12 +809,17 @@ directory = "`pwd`"
 EOL
 cd -
 
-CARGO_HOME=`pwd`/my_rust_vendor/.cargo NINJA_FLAGS=-v CC=clang CXX=clang++ env -u CFLAGS -u CXXFLAGS -u FFLAGS -u VALFLAGS -u RUSTFLAGS -u LDFLAGS -u LT_SYS_LIBRARY_PATH cmake -G Ninja -B build/toolchain -S . -DWASI_SDK_BUILD_TOOLCHAIN=ON -DCMAKE_INSTALL_PREFIX=build/install
-CARGO_HOME=`pwd`/my_rust_vendor/.cargo NINJA_FLAGS=-v CC=clang CXX=clang++ env -u CFLAGS -u CXXFLAGS -u FFLAGS -u VALFLAGS -u RUSTFLAGS -u LDFLAGS -u LT_SYS_LIBRARY_PATH cmake --build build/toolchain --target install
-
 CARGO_HOME=`pwd`/my_rust_vendor/.cargo NINJA_FLAGS=-v CC=clang CXX=clang++ env -u CFLAGS -u CXXFLAGS -u FFLAGS -u VALFLAGS -u RUSTFLAGS -u LDFLAGS -u LT_SYS_LIBRARY_PATH cmake -G Ninja -B build/sysroot -S . \
     -DCMAKE_INSTALL_PREFIX=build/install \
-    -DCMAKE_TOOLCHAIN_FILE=build/install/share/cmake/wasi-sdk.cmake \
+    -DCMAKE_C_COMPILER_WORKS=ON \
+    -DCMAKE_CXX_COMPILER_WORKS=ON \
+    -DCMAKE_C_COMPILER=%{_bindir}/clang \
+    -DCMAKE_CXX_COMPILER=%{_bindir}/clang++ \
+    -DCMAKE_C_COMPILER_TARGET=wasm32-wasip1 \
+    -DCMAKE_CXX_COMPILER_TARGET=wasm32-wasip1 \
+    -DWASI_SDK_TARGETS=wasm32-wasip1 \
+    -DCMAKE_AR=%{_bindir}/llvm-ar \
+    -DCMAKE_RANLIB=%{_bindir}/llvm-ranlib \
     -DCMAKE_C_COMPILER_WORKS=ON \
     -DCMAKE_CXX_COMPILER_WORKS=ON
 CARGO_HOME=`pwd`/my_rust_vendor/.cargo NINJA_FLAGS=-v CC=clang CXX=clang++ env -u CFLAGS -u CXXFLAGS -u FFLAGS -u VALFLAGS -u RUSTFLAGS -u LDFLAGS -u LT_SYS_LIBRARY_PATH cmake --build build/sysroot --target install
@@ -1306,6 +1315,14 @@ fi
 #---------------------------------------------------------------------
 
 %changelog
+* Tue Dec 08 2026 Trung Lê <8@tle.id.au> - 162.0-1.power9
+- Update to Firefox 162.0 with the ppc64le series of the firefox-ppc64 162.0
+  release (ppc64-001..021); the wasm2c clang fix stays as ppc64-022
+- Follow Fedora's 162.0-1: require NSS 3.134, take the 162.0 langpacks and
+  the stripped-down wasi-sdk-30 tarball from the Fedora lookaside, build only
+  the wasi sysroot with the system clang, and apply the refreshed PGO patches
+  with -p1
+
 * Tue Nov 24 2026 Trung Lê <8@tle.id.au> - 161.0-1.power9
 - Update to Firefox 161.0 with the ppc64le series of the firefox-ppc64 161.0.0
   release (ppc64-001..021); the wasm2c clang fix is now ppc64-022
