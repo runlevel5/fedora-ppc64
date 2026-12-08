@@ -120,7 +120,8 @@ Patch11:        native_client-arm64-sandbox.patch
 Patch12:        native_client-ppc64le-sdk-offline.patch
 Patch13:        native_client-arm64-sdk-offline.patch
 # x86-64 has Native Client's own sandbox; this adds a build_sdk.sh that
-# builds its SDK from source, instead of the prebuilt one Google published
+# builds its SDK from source, instead of the prebuilt one Google published,
+# and lets the minidump test be built when Breakpad's tools are missing
 Patch14:        native_client-x86_64-sdk.patch
 
 ExclusiveArch:  aarch64 ppc64le x86_64
