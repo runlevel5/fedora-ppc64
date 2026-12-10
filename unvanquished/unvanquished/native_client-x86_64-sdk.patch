@@ -44,7 +44,7 @@ new file mode 100644
 index 000000000..d6a8c5123
 --- /dev/null
 +++ b/tools/x86_64_sdk/README.md
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,51 @@
 +# x86-64 Native Client SDK
 +
 +This directory builds the Saigo toolchain for x86-64 nexes from source:
@@ -92,7 +92,8 @@ index 000000000..d6a8c5123
 +  assembler.
 +- The unwinder is LLVM's libunwind in its bare metal configuration: it
 +  finds the unwind tables between symbols that `crtbeginT.o` and `crtend.o`
-+  put around `.eh_frame`. Google's SDK used GCC's unwinder there.
++  put around `.eh_frame`. Google's SDK used GCC's unwinder there. Nexes
++  have no `.eh_frame_hdr`, so `crtend.o` also defines an empty index.
 +- `long double` is `double` on NaCl, so there are no 80-bit or 128-bit
 +  floating point functions.
 diff --git a/tools/x86_64_sdk/build_sdk.sh b/tools/x86_64_sdk/build_sdk.sh
@@ -607,7 +608,7 @@ new file mode 100644
 index 000000000..5b59444b0
 --- /dev/null
 +++ b/tools/x86_64_sdk/crtend.c
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,25 @@
 +/*
 + * Copyright (c) 2026 The Native Client Authors. All rights reserved.
 + * Use of this source code is governed by a BSD-style license that can be
@@ -616,12 +617,20 @@ index 000000000..5b59444b0
 +
 +/*
 + * crtend.o for x86-64 nexes: the end of the unwind tables (see crtbegin.c),
-+ * followed by the zero terminator of .eh_frame.
++ * followed by the zero terminator of .eh_frame.  It also defines the bounds
++ * of an empty .eh_frame_hdr index, which libunwind's bare metal
++ * configuration links against; with an empty index it searches .eh_frame.
 + */
 +
 +__asm__(".section .eh_frame,\"a\",@progbits\n"
 +        ".globl __eh_frame_end\n"
 +        ".hidden __eh_frame_end\n"
++        ".globl __eh_frame_hdr_start\n"
++        ".hidden __eh_frame_hdr_start\n"
++        ".globl __eh_frame_hdr_end\n"
++        ".hidden __eh_frame_hdr_end\n"
 +        "__eh_frame_end:\n"
++        "__eh_frame_hdr_start:\n"
++        "__eh_frame_hdr_end:\n"
 +        ".long 0\n"
 +        ".previous\n");
