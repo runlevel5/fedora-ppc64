@@ -69,7 +69,7 @@
 
 
 Name:		erlang
-Version:	29.1.3
+Version:	29.2
 Release:	1%{?dist}
 Summary:	General-purpose programming language and runtime environment
 
@@ -308,7 +308,7 @@ Requires: lksctp-tools
 # on ppc64le, ae2379c33155230297b886455db692ecfde777e4 of
 # https://github.com/runlevel5/asmjit, which has a PPC64 backend
 Provides: bundled(asmjit)
-Provides: bundled(pcre2) = 10.47
+Provides: bundled(pcre2) = 10.48
 # Taken from https://github.com/ulfjack/ryu
 Provides: bundled(ryu)
 # Only a static libzstd would be used instead, see erts/emulator/zstd/vendor.info
@@ -1794,6 +1794,11 @@ ERL_TOP=${ERL_TOP} make TARGET=${TARGET} release_tests
 
 
 %changelog
+* Thu Dec 10 2026 Trung Lê <8@tle.id.au> - 29.2-1
+- Update to 29.2
+- ppc64le: the PPC64 JIT is the OTP-29.2-PPC64 release, which has the
+  negative zero multiplication fix of 29.2 for PPC64 too
+
 * Fri Nov 27 2026 Trung Lê <8@tle.id.au> - 29.1.3-1
 - Update to 29.1.3
 - ppc64le: the PPC64 JIT is the OTP-29.1.3-PPC64 release, which has the
