@@ -250,8 +250,6 @@ Patch90:        pgo-simple-programs-2.patch
 # Fedora specific patches
 Patch215:        firefox-enable-addons.patch
 Patch219:        rhbz-1173156.patch
-#ARM run-time patch
-Patch226:        rhbz-1354671.patch
 Patch228:        disable-openh264-download.patch
 Patch229:        firefox-nss-addon-hack.patch
 Patch231:        fedora-customization.patch
@@ -553,10 +551,6 @@ cat %{SOURCE49} | sed -e "s|LIBCLANG_RT_PLACEHOLDER|`pwd`/wasi-sdk-30/build/sysr
 # Fedora patches
 %patch -P215 -p1 -b .addons
 %patch -P219 -p1 -b .rhbz-1173156
-#ARM run-time patch
-%ifarch aarch64
-%patch -P226 -p1 -b .1354671
-%endif
 %patch -P228 -p1 -b .disable-openh264-download
 %patch -P229 -p1 -b .firefox-nss-addon-hack
 %patch -P231 -p1 -b .fedora-customization
@@ -1271,6 +1265,8 @@ fi
 * Tue Dec 08 2026 Trung Lê <8@tle.id.au> - 153.9.0-1
 - Update to 153.9.0esr
 - Take the ppc64le series from runlevel5/firefox-ppc64 153.9.0esr
+- Drop rhbz-1354671.patch: 153.9.0esr removed PresShell::AllocateFrame, as
+  Firefox 161 did (Fedora dropped it there too)
 
 * Tue Nov 24 2026 Trung Lê <8@tle.id.au> - 153.8.0-1
 - Update to 153.8.0esr
