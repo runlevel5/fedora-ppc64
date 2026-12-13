@@ -52,7 +52,7 @@ endfunction()
 
 # Package configs first: they may define targets with the names used below.
 set(QT_NO_PRIVATE_MODULE_WARNING ON)
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui GuiPrivate Widgets LinguistTools DBus)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui GuiPrivate Widgets LinguistTools DBus)
 find_package(SDL3 REQUIRED CONFIG COMPONENTS Headers)
 find_package(zstd CONFIG QUIET)
 
