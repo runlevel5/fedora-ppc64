@@ -737,6 +737,10 @@ chmod a-x third_party/rust/ash/src/extensions/nv/*.rs
 #---------------------------------------------------------------------
 
 %build
+# Show what the builder has, to explain the job count chosen below.
+nproc
+free -m
+
 # Since cargo 1.100, cargo install resolves against the Cargo.lock shipped
 # inside the crate it installs. The locks in the vendor tarballs name
 # dependency versions the tarballs do not carry, so drop the installed
