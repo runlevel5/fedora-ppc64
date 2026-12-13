@@ -100,10 +100,12 @@ ExcludeArch: i686
 %if %{debug_build}
 %global release_build     0
 %endif
-# Build PGO+LTO on x86_64 and ppc64le only due to build issues
-# on other arches.
+# Build PGO+LTO on ppc64le only. Other arches have build issues, and on
+# x86_64 the COPR builders (4 CPUs, under 8 GB RAM) are held to one job by
+# the constrain_build rule below, so the double PGO build cannot finish
+# inside the build timeout.
 %global build_with_pgo    0
-%ifarch x86_64 ppc64le
+%ifarch ppc64le
 %if %{release_build}
 %global build_with_pgo    1
 %endif
@@ -737,10 +739,6 @@ chmod a-x third_party/rust/ash/src/extensions/nv/*.rs
 #---------------------------------------------------------------------
 
 %build
-# Show what the builder has, to explain the job count chosen below.
-nproc
-free -m
-
 # Since cargo 1.100, cargo install resolves against the Cargo.lock shipped
 # inside the crate it installs. The locks in the vendor tarballs name
 # dependency versions the tarballs do not carry, so drop the installed
@@ -1271,6 +1269,8 @@ fi
 - Take the ppc64le series from runlevel5/firefox-ppc64 153.9.0esr
 - Drop rhbz-1354671.patch: 153.9.0esr removed PresShell::AllocateFrame, as
   Firefox 161 did (Fedora dropped it there too)
+- Build without PGO+LTO on x86_64: the COPR builders get one job, and the
+  double build timed out
 
 * Tue Nov 24 2026 Trung Lê <8@tle.id.au> - 153.8.0-1
 - Update to 153.8.0esr
