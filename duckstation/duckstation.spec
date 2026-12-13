@@ -11,15 +11,15 @@
 %endif
 
 # Upstream release this package is built from.
-%global upstream_tag v0.1-12870
-%global upstream_dir 0.1-12870
-%global upstream_commit 2c79bd36a705b3b08ac7761257bbcff71bfc27ec
-%global upstream_date 20261125
-%global upstream_date_iso 2026-11-25T22:37:48+10:00
+%global upstream_tag v0.1-13119
+%global upstream_dir 0.1-13119
+%global upstream_commit 77844bb790bc88152c6d59dc8bb82c31042f3f73
+%global upstream_date 20261206
+%global upstream_date_iso 2026-12-06T16:29:06+10:00
 
 # PPC64LE host support, VSX GSVector and the ppc64le recompiler (Power ISA
 # 2.07, so POWER8 and later), applied as one squashed patch from our release.
-%global ppc64_release v0.1-12870-ppc64
+%global ppc64_release v0.1-13119-ppc64
 %global scm_branch ppc64le
 
 # Bundled: not in Fedora, built differently (no SoundTouch C wrapper), or a
@@ -40,7 +40,7 @@
 %global _cmake_skip_rpath %{nil}
 
 Name:           duckstation
-Version:        0.1.12870
+Version:        0.1.13119
 Release:        1%{?dist}
 Summary:        PlayStation 1 emulator
 # DuckStation: CC-BY-NC-ND-4.0
@@ -103,7 +103,7 @@ BuildRequires:  extra-cmake-modules
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
 
-BuildRequires:  cmake(Qt6Core) >= 6.11
+BuildRequires:  cmake(Qt6Core)
 BuildRequires:  cmake(Qt6Gui)
 BuildRequires:  cmake(Qt6Widgets)
 BuildRequires:  cmake(Qt6DBus)
@@ -327,6 +327,13 @@ appstream-util validate-relax --nonet \
 
 
 %changelog
+* Sun Dec 13 2026 Trung Lê <trung.le@ruby-journal.com> - 0.1.13119-1
+- Update to upstream v0.1-13119 with the ppc64le patch from our
+  v0.1-13119-ppc64 release.
+- ppc64le recompiler: implement upstream's inline scratchpad checks at
+  fastmem sites and in the backpatch thunk.
+- Accept any Qt 6 release instead of requiring 6.11 or newer.
+
 * Mon Dec 07 2026 Trung Lê <trung.le@ruby-journal.com> - 0.1.12870-1
 - Update to upstream v0.1-12870 with the ppc64le patch from our
   v0.1-12870-ppc64 release.
