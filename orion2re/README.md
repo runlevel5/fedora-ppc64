@@ -12,8 +12,6 @@
       # or: tar -C /path/to/the/game -czf master_of_orion_2.tar.gz .
       rpmbuild -bb --define "_sourcedir $PWD" orion2re-data.spec
 
-  The installer needs `innoextract`. For the launcher's icon, also copy a
-  square PNG (such as 256x256 box art) as `orion2re.png`. The package
-  installs the LBX archives and `ORIONCD.INI` to `/usr/share/orion2re/game`,
-  the `orion2re/game` directory under `$XDG_DATA_DIRS` where `orion2re`
-  looks for them, and the icon to the hicolor theme.
+  The installer needs `innoextract`. The package installs the LBX archives
+  and `ORIONCD.INI` to `/usr/share/orion2re/game`, the `orion2re/game`
+  directory under `$XDG_DATA_DIRS` where `orion2re` looks for them.
