@@ -41,7 +41,7 @@
 
 Name:           duckstation
 Version:        0.1.13119
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        PlayStation 1 emulator
 # DuckStation: CC-BY-NC-ND-4.0
 # dep/ (statically linked): MIT (fmt, imgui, rapidyaml, rcheevos, zydis,
@@ -82,6 +82,9 @@ Patch3:         duckstation-fastjmp-no-lto.patch
 Patch4:         duckstation-no-updater.patch
 # The About dialog has a fixed size and cuts off the version suffix.
 Patch5:         duckstation-about-version-wrap.patch
+# Upstream refuses to start when installed under /usr/, failing with an empty
+# "Process Startup Failed" message box.
+Patch6:         duckstation-allow-usr.patch
 
 # Other architectures have upstream builds.
 ExclusiveArch:  ppc64le
@@ -327,6 +330,11 @@ appstream-util validate-relax --nonet \
 
 
 %changelog
+* Mon Dec 14 2026 Trung Lê <trung.le@ruby-journal.com> - 0.1.13119-2
+- Allow running from /usr again: startup failed with an empty "Process
+  Startup Failed" message box. Upstream never removed the check, contrary
+  to the 0.1.12870-1 entry.
+
 * Sun Dec 13 2026 Trung Lê <trung.le@ruby-journal.com> - 0.1.13119-1
 - Update to upstream v0.1-13119 with the ppc64le patch from our
   v0.1-13119-ppc64 release.
