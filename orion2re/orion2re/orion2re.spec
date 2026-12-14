@@ -1,5 +1,5 @@
 Name:           orion2re
-Version:        2.0.2
+Version:        2.0.3
 Release:        1%{?dist}
 Summary:        Restoration of the Master of Orion II game engine
 
@@ -9,9 +9,6 @@ Summary:        Restoration of the Master of Orion II game engine
 License:        GPL-3.0-or-later AND ISC AND MIT
 URL:            https://github.com/orion2re/orion2re
 Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
-# Its icon (the game's box art, so not redistributable) comes with
-# orion2re-data
-Source1:        %{name}.desktop
 
 BuildRequires:  cmake >= 3.20
 BuildRequires:  desktop-file-utils
@@ -29,6 +26,8 @@ BuildRequires:  pkgconfig(libuv)
 BuildRequires:  pkgconfig(sdl3) >= 3.4
 BuildRequires:  pkgconfig(yyjson) >= 0.12
 
+Requires:       hicolor-icon-theme
+
 %description
 orion2re (Orion2 Redone) is a restoration of the Master of Orion II game
 engine, with an online multiplayer router, scalers and supported mods.
@@ -42,7 +41,7 @@ own copy.
 %prep
 %autosetup
 # Executable in the upstream tree
-chmod -x LICENSE
+chmod -x LICENSE README.md
 # Not used: the cinematics are decoded with FFmpeg, as Fedora does not
 # package libsmacker
 rm -r vendors/libsmacker
@@ -64,7 +63,9 @@ rm -r vendors/libsmacker
 
 %install
 %cmake_install
-desktop-file-install --dir %{buildroot}%{_datadir}/applications %{SOURCE1}
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/%{name}.desktop
 
 %files
 %license LICENSE
@@ -72,9 +73,16 @@ desktop-file-install --dir %{buildroot}%{_datadir}/applications %{SOURCE1}
 %{_bindir}/orion2re
 %{_bindir}/orion2re-router
 %{_datadir}/applications/%{name}.desktop
+%{_datadir}/icons/hicolor/256x256/apps/%{name}.png
+%{_datadir}/icons/hicolor/scalable/apps/%{name}.svg
 %{_datadir}/%{name}/
 
 %changelog
+* Tue Dec 15 2026 Trung Lê <8@tle.id.au> - 2.0.3-1
+- Update to 2.0.3
+- Use upstream's desktop launcher and icons instead of our own launcher
+- Clear the executable bit of README.md
+
 * Mon Nov 23 2026 Trung Lê <8@tle.id.au> - 2.0.2-1
 - Update to 2.0.2
 - Drop the patches, all merged upstream (the cinematics are still decoded
