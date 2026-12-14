@@ -1,0 +1,28 @@
+Fix BindingCache to match on both desc and layout attributes
+
+https://github.com/RobertBeckebans/RBDOOM-3-BFG/pull/1109
+
+diff --git a/neo/renderer/BindingCache.cpp b/neo/renderer/BindingCache.cpp
+index a2d5058608..37f1aa379e 100644
+--- a/neo/renderer/BindingCache.cpp
++++ b/neo/renderer/BindingCache.cpp
+@@ -56,7 +56,8 @@ nvrhi::BindingSetHandle BindingCache::GetCachedBindingSet( const nvrhi::BindingS
+ 	for( int i = bindingHash.First( hash ); i != -1; i = bindingHash.Next( i ) )
+ 	{
+ 		nvrhi::BindingSetHandle bindingSet = bindingSets[i];
+-		if( *bindingSet->getDesc() == desc )
++		// SRS - check for match using both description and layout attributes to support push constants
++		if( *bindingSet->getDesc() == desc && bindingSet->getLayout() == layout )
+ 		{
+ 			result = bindingSet;
+ 			break;
+@@ -85,7 +86,8 @@ nvrhi::BindingSetHandle BindingCache::GetOrCreateBindingSet( const nvrhi::Bindin
+ 	for( int i = bindingHash.First( hash ); i != -1; i = bindingHash.Next( i ) )
+ 	{
+ 		nvrhi::BindingSetHandle bindingSet = bindingSets[i];
+-		if( *bindingSet->getDesc() == desc )
++		// SRS - check for match using both description and layout attributes to support push constants
++		if( *bindingSet->getDesc() == desc && bindingSet->getLayout() == layout )
+ 		{
+ 			result = bindingSet;
+ 			break;
