@@ -1,0 +1,74 @@
+Fix CMake stale linux build dir
+
+https://github.com/RobertBeckebans/RBDOOM-3-BFG/pull/1071
+
+diff --git a/neo/cmake-linux-debug.sh b/neo/cmake-linux-debug.sh
+index 7b1dc73545..faec4eb547 100755
+--- a/neo/cmake-linux-debug.sh
++++ b/neo/cmake-linux-debug.sh
+@@ -1,7 +1,7 @@
+ rm -f idlib/precompiled.h.gch
+ rm -f tools/compilers/precompiled.h.gch
+ cd ..
+-rm -rf build
+-mkdir build
++mkdir -p build
+ cd build
++rm -rf *
+ cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Debug -DFFMPEG=ON -DBINKDEC=OFF -DCMAKE_CXX_COMPILER=g++ -DUSE_PRECOMPILED_HEADERS=OFF ../neo
+diff --git a/neo/cmake-linux-release.sh b/neo/cmake-linux-release.sh
+index ed3f1bf437..78dff3918f 100755
+--- a/neo/cmake-linux-release.sh
++++ b/neo/cmake-linux-release.sh
+@@ -1,7 +1,7 @@
+ rm -f idlib/precompiled.h.gch
+ rm -f tools/compilers/precompiled.h.gch
+ cd ..
+-rm -rf build
+-mkdir build
++mkdir -p build
+ cd build
++rm -rf *
+ cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DONATIVE=ON -DFFMPEG=OFF -DBINKDEC=ON ../neo
+diff --git a/neo/cmake-linux-retail.sh b/neo/cmake-linux-retail.sh
+index 6def12b9e0..80c5fbd156 100755
+--- a/neo/cmake-linux-retail.sh
++++ b/neo/cmake-linux-retail.sh
+@@ -1,7 +1,7 @@
+ rm -f idlib/precompiled.h.gch
+ rm -f tools/compilers/precompiled.h.gch
+ cd ..
+-rm -rf build
+-mkdir build
++mkdir -p build
+ cd build
++rm -rf *
+ cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DONATIVE=ON -DFFMPEG=OFF -DBINKDEC=ON -DRETAIL=ON ../neo
+diff --git a/neo/cmake-macos-release.sh b/neo/cmake-macos-release.sh
+index ce07031cf7..c03ef7ced2 100755
+--- a/neo/cmake-macos-release.sh
++++ b/neo/cmake-macos-release.sh
+@@ -1,7 +1,7 @@
+ cd ..
+-rm -rf build
+-mkdir build
++mkdir -p build
+ cd build
++rm -rf *
+ 
+ # Define the minimum OSX deployment target for machine architecture
+ if [ "$(uname -m)" = "arm64" ]; then
+diff --git a/neo/cmake-macos-retail.sh b/neo/cmake-macos-retail.sh
+index 5e19eb9110..431287edb2 100755
+--- a/neo/cmake-macos-retail.sh
++++ b/neo/cmake-macos-retail.sh
+@@ -1,7 +1,7 @@
+ cd ..
+-rm -rf build
+-mkdir build
++mkdir -p build
+ cd build
++rm -rf *
+ 
+ # Define the minimum OSX deployment target for machine architecture
+ if [ "$(uname -m)" = "arm64" ]; then

@@ -1,0 +1,172 @@
+Use Fedora's stb_image, stb_image_write, tinyexr, libvorbis and
+VulkanMemoryAllocator instead of the copies in neo/libs.
+
+The bundled ogg/vorbis is libvorbis 1.0.1 with two changes: allocations go
+through the decoder's allocator, and OggVorbis_File has an extra "stream"
+member for ov_read()'s bitstream output. Pass a local for that instead.
+
+diff --git a/neo/CMakeLists.txt b/neo/CMakeLists.txt
+index 9260a516..55ccd136 100644
+--- a/neo/CMakeLists.txt
++++ b/neo/CMakeLists.txt
+@@ -353,6 +353,12 @@ else()
+ 	include_directories("libs/rapidjson/include")
+ endif()
+ 
++# System libraries instead of the copies in libs/
++find_package(PkgConfig REQUIRED)
++pkg_check_modules(VORBISFILE REQUIRED IMPORTED_TARGET vorbisfile)
++find_package(tinyexr REQUIRED)
++find_package(VulkanMemoryAllocator CONFIG REQUIRED)
++
+ include_directories("libs/imgui")
+ include_directories("libs/mikktspace")
+ 
+@@ -430,9 +436,6 @@ if(USE_VULKAN)
+ 	# SRS - Add support for vma allocator vs. NVRHI builtin allocator
+ 	if(USE_VMA)
+ 		add_definitions(-DUSE_AMD_ALLOCATOR)
+-		include_directories("libs/vma/include")
+-		file(GLOB VMA_INCLUDES libs/vma/include/*.h)
+-		source_group("libs\\vma" FILES ${VMA_INCLUDES})
+ 	endif()
+ 
+ endif()
+@@ -528,11 +531,11 @@ file(GLOB IRRXML_SOURCES libs/irrxml/src/*.cpp)
+ file(GLOB IMGUI_INCLUDES libs/imgui/*.h)
+ file(GLOB IMGUI_SOURCES libs/imgui/*.cpp)
+ 
+-file(GLOB STB_INCLUDES libs/stb/*.h)
++set(STB_INCLUDES "")
+ 
+ file(GLOB MESA_INCLUDES libs/mesa/*.h)
+ 
+-file(GLOB TINYEXR_INCLUDES libs/tinyexr/*.h)
++set(TINYEXR_INCLUDES "")
+ 
+ file(GLOB MIKKTSPACE_INCLUDES libs/mikktspace/*.h)
+ file(GLOB MIKKTSPACE_SOURCES libs/mikktspace/*.c)
+@@ -603,35 +606,8 @@ set(STUBAUDIO_INCLUDES
+ set(STUBAUDIO_SOURCES
+ 	sound/stub/SoundSample.cpp)
+ 	
+-set(OGGVORBIS_INCLUDES
+-	libs/oggvorbis/ogg/ogg.h
+-	libs/oggvorbis/ogg/os_types.h)
+-	
+-set(OGGVORBIS_SOURCES
+-	libs/oggvorbis/oggsrc/bitwise.c
+-	libs/oggvorbis/oggsrc/framing.c
+-	
+-	libs/oggvorbis/vorbissrc/mdct.c
+-	libs/oggvorbis/vorbissrc/smallft.c
+-	libs/oggvorbis/vorbissrc/block.c
+-	libs/oggvorbis/vorbissrc/envelope.c
+-	libs/oggvorbis/vorbissrc/windowvb.c
+-	libs/oggvorbis/vorbissrc/lsp.c
+-	libs/oggvorbis/vorbissrc/lpc.c
+-	libs/oggvorbis/vorbissrc/analysis.c
+-	libs/oggvorbis/vorbissrc/synthesis.c
+-	libs/oggvorbis/vorbissrc/psy.c
+-	libs/oggvorbis/vorbissrc/info.c
+-	libs/oggvorbis/vorbissrc/floor1.c
+-	libs/oggvorbis/vorbissrc/floor0.c
+-	libs/oggvorbis/vorbissrc/res0.c
+-	libs/oggvorbis/vorbissrc/mapping0.c
+-	libs/oggvorbis/vorbissrc/registry.c
+-	libs/oggvorbis/vorbissrc/codebook.c
+-	libs/oggvorbis/vorbissrc/sharedbook.c
+-	libs/oggvorbis/vorbissrc/lookup.c
+-	libs/oggvorbis/vorbissrc/bitrate.c
+-	libs/oggvorbis/vorbissrc/vorbisfile.c)
++set(OGGVORBIS_INCLUDES "")
++set(OGGVORBIS_SOURCES "")
+ 
+ file(GLOB RAPIDJSON_INCLUDES libs/rapidjson/include/rapidjson/*.h)
+ 	
+@@ -1490,6 +1466,7 @@ endif()
+ 
+ # needs to come after nvrhi_d3d11 etc. for link order
+ target_link_libraries(${APP_NAME} nvrhi)
++target_link_libraries(${APP_NAME} PkgConfig::VORBISFILE tinyexr::tinyexr GPUOpen::VulkanMemoryAllocator)
+ target_link_libraries(${APP_NAME} ShaderMakeBlob ${MASKED_OCCLUSION_LIBRARY} ${ISPC_TEXCOMP_LIBRARY})
+ 
+ add_subdirectory(shaders)
+diff --git a/neo/renderer/Image_files.cpp b/neo/renderer/Image_files.cpp
+index 69e47a42..18b3f227 100644
+--- a/neo/renderer/Image_files.cpp
++++ b/neo/renderer/Image_files.cpp
+@@ -35,13 +35,12 @@ If you have questions concerning this license or the applicable additional terms
+ 
+ #define STBI_NO_STDIO  // images are passed as buffers
+ #define STB_IMAGE_IMPLEMENTATION
+-#include "../libs/stb/stb_image.h"
++#include <stb/stb_image.h>
+ 
+ #define STB_IMAGE_WRITE_IMPLEMENTATION
+-#include "../libs/stb/stb_image_write.h"
++#include <stb/stb_image_write.h>
+ 
+-#define TINYEXR_IMPLEMENTATION
+-#include "../libs/tinyexr/tinyexr.h"
++#include <tinyexr.h>
+ 
+ #include "../libs/mesa/format_r11g11b10f.h"
+ 
+diff --git a/neo/sound/snd_decoder.cpp b/neo/sound/snd_decoder.cpp
+index 37fdcf51..429437e5 100644
+--- a/neo/sound/snd_decoder.cpp
++++ b/neo/sound/snd_decoder.cpp
+@@ -273,10 +273,11 @@ int idSoundDecoder_Vorbis::Read( void* pBuffer, int dwSizeToRead )
+ 	int total = dwSizeToRead;
+ 	char* bufferPtr = ( char* )pBuffer;
+ 	OggVorbis_File* ov = ( OggVorbis_File* )vorbisFile;
++	int stream;
+ 
+ 	do
+ 	{
+-		int ret = ov_read( ov, bufferPtr, total >= 4096 ? 4096 : total, Swap_IsBigEndian(), 2, 1, &ov->stream );
++		int ret = ov_read( ov, bufferPtr, total >= 4096 ? 4096 : total, Swap_IsBigEndian(), 2, 1, &stream );
+ 		if( ret == 0 )
+ 		{
+ 			break;
+diff --git a/neo/sound/snd_local.h b/neo/sound/snd_local.h
+index 1b4f16fe..be93e8df 100644
+--- a/neo/sound/snd_local.h
++++ b/neo/sound/snd_local.h
+@@ -181,8 +181,7 @@ struct AudioDevice
+ #endif // _MSC_VER ; DG end
+ 
+ 
+-#include "../libs/oggvorbis/ogg/ogg.h"
+-#include "../libs/oggvorbis/vorbis/vorbisfile.h"
++#include <vorbis/vorbisfile.h>
+ 
+ //
+ // idSoundDecoder_Vorbis
+diff --git a/neo/swf/SWF_Image.cpp b/neo/swf/SWF_Image.cpp
+index a153f7e0..f0d54be5 100644
+--- a/neo/swf/SWF_Image.cpp
++++ b/neo/swf/SWF_Image.cpp
+@@ -41,7 +41,7 @@ If you have questions concerning this license or the applicable additional terms
+ 	#include <jerror.h>
+ #else
+ 	#define STBI_NO_STDIO  // images are passed as buffers
+-	#include "../libs/stb/stb_image.h"
++	#include <stb/stb_image.h>
+ #endif
+ 
+ idCVar swf_useChannelScale( "swf_useChannelScale", "0", CVAR_BOOL, "compress texture atlas colors" );
+diff --git a/neo/tools/compilers/CMakeLists.txt b/neo/tools/compilers/CMakeLists.txt
+index ba3f348f..ee46109f 100644
+--- a/neo/tools/compilers/CMakeLists.txt
++++ b/neo/tools/compilers/CMakeLists.txt
+@@ -384,7 +384,7 @@ else()
+ 		endif()
+ 	endif()
+ 
+-	target_link_libraries(rbdmap idlib ${CURSES_NCURSES_LIBRARY} ${ZLIB_LIBRARY} ${ISPC_TEXCOMP_LIBRARY})
++	target_link_libraries(rbdmap idlib ${CURSES_NCURSES_LIBRARY} ${ZLIB_LIBRARY} ${ISPC_TEXCOMP_LIBRARY} tinyexr::tinyexr)
+ endif()
+ 	
+ 

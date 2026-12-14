@@ -1,0 +1,18 @@
+RBDOOM-3-BFG needs the game data of Doom 3 BFG Edition, which is not
+included. Copy the files in the base directory of your Doom 3 BFG Edition
+installation (the *.resources files, the maps, the wads for classic Doom and
+so on) into either:
+
+  ~/.local/share/rbdoom3bfg/base     for your user only
+                                     ($XDG_DATA_HOME/rbdoom3bfg/base when set)
+  /usr/share/games/doom3bfg/base     for all users
+
+and run RBDoom3BFG. The engine's own files (shaders, materials, scripts) are
+installed in /usr/share/games/doom3bfg/base by rbdoom-3-bfg-data.
+
+Settings, saved games and other generated files are written to
+~/.local/share/rbdoom3bfg.
+
+To use the game data from another location:
+
+  RBDoom3BFG +set fs_basepath /path/to/doom3bfg
