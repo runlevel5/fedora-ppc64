@@ -1,0 +1,18 @@
+Allow DuckStation to run from /usr: the package installs it in
+/usr/lib64/duckstation. Without this, Core::ProcessStartup() fails without
+an error message and startup stops at an empty "Process Startup Failed"
+message box.
+
+--- a/src/core/core.cpp
++++ b/src/core/core.cpp
+@@ -743,10 +743,6 @@
+   Achievements::ProcessStartup();
+ 
+ #ifdef __linux__
+-  // Running DuckStation out of /usr is not supported and makes no sense.
+-  if (std::memcmp(EmuFolders::AppRoot.data(), "/usr/", 5) == 0)
+-    return false;
+-
+ #if __has_include("scmversion/tag.h") && UPDATER_RELEASE_IS_OFFICIAL
+   // Official Linux builds are only distributed as AppImages. Repackaging them is not permitted.
+   if (EmuFolders::AppRoot.starts_with("/app/") || EmuFolders::AppRoot.starts_with("/snap/") ||
