@@ -1,6 +1,6 @@
 Name:           orion2re
 Version:        2.0.3
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Restoration of the Master of Orion II game engine
 
 # orion2re:                     GPL-3.0-or-later
@@ -9,6 +9,10 @@ Summary:        Restoration of the Master of Orion II game engine
 License:        GPL-3.0-or-later AND ISC AND MIT
 URL:            https://github.com/orion2re/orion2re
 Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
+# New games with a mirror mod (also enabled by improved-mp) fail with
+# "new_game.postprocess produced invalid construction state": the check
+# compares the star owner as seen by the local player
+Patch0:         %{name}-2.0.3-home-star-owner.patch
 
 BuildRequires:  cmake >= 3.20
 BuildRequires:  desktop-file-utils
@@ -39,7 +43,7 @@ legitimate copy of Master of Orion II (GOG or Steam) in
 own copy.
 
 %prep
-%autosetup
+%autosetup -p1
 # Executable in the upstream tree
 chmod -x LICENSE README.md
 # Not used: the cinematics are decoded with FFmpeg, as Fedora does not
@@ -78,6 +82,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{name}.desktop
 %{_datadir}/%{name}/
 
 %changelog
+* Tue Dec 15 2026 Trung Lê <8@tle.id.au> - 2.0.3-2
+- Fix new games with a mirror mod enabled (also through improved-mp)
+  failing with "new_game.postprocess produced invalid construction state"
+
 * Tue Dec 15 2026 Trung Lê <8@tle.id.au> - 2.0.3-1
 - Update to 2.0.3
 - Use upstream's desktop launcher and icons instead of our own launcher
