@@ -1,0 +1,57 @@
+Fix GCC 14 -Wstringop-overflow warnings on ppc64le
+
+https://github.com/RobertBeckebans/RBDOOM-3-BFG/pull/1077
+
+diff --git a/neo/d3xp/gamesys/SysCmds.cpp b/neo/d3xp/gamesys/SysCmds.cpp
+index a5a12e30b6..24cf17431d 100644
+--- a/neo/d3xp/gamesys/SysCmds.cpp
++++ b/neo/d3xp/gamesys/SysCmds.cpp
+@@ -1439,7 +1439,8 @@ static void PrintFloat( float f )
+ 	char buf[128];
+ 	int i;
+ 
+-	for( i = idStr::snPrintf( buf, sizeof( buf ), "%3.2f", f ); i < 7; i++ )
++	// snPrintf() returns >= 0 here, cast to uint to avoid false positive -Wstringop-overflow
++	for( i = ( unsigned int )idStr::snPrintf( buf, sizeof( buf ), "%3.2f", f ); i < 7; i++ )
+ 	{
+ 		buf[i] = ' ';
+ 	}
+diff --git a/neo/idlib/Swap.h b/neo/idlib/Swap.h
+index 20c271e8e7..0ead7889f9 100644
+--- a/neo/idlib/Swap.h
++++ b/neo/idlib/Swap.h
+@@ -82,21 +82,21 @@ class idSwap
+ 		// byte swapping pointers is pointless because we should never store pointers on disk
+ 		assert( !IsPointer( c ) );
+ 
+-		if( sizeof( type ) == 1 )
++		if constexpr( sizeof( type ) == 1 )
+ 		{
+ 		}
+-		else if( sizeof( type ) == 2 )
++		else if constexpr( sizeof( type ) == 2 )
+ 		{
+ 			byte* b = ( byte* )&c;
+ 			SwapBytes( b[0], b[1] );
+ 		}
+-		else if( sizeof( type ) == 4 )
++		else if constexpr( sizeof( type ) == 4 )
+ 		{
+ 			byte* b = ( byte* )&c;
+ 			SwapBytes( b[0], b[3] );
+ 			SwapBytes( b[1], b[2] );
+ 		}
+-		else if( sizeof( type ) == 8 )
++		else if constexpr( sizeof( type ) == 8 )
+ 		{
+ 			byte* b = ( byte* )&c;
+ 			SwapBytes( b[0], b[7] );
+@@ -106,7 +106,7 @@ class idSwap
+ 		}
+ 		else
+ 		{
+-			assert( false );
++			static_assert( sizeof( type ) == 0, "unsupported type size for byte swapping" );
+ 		}
+ 	}
+ 
