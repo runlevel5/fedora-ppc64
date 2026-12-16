@@ -68,7 +68,8 @@
 %global have_numactl 1
 
 %global have_spice 1
-%ifnarch x86_64 aarch64 loongarch64
+# ppc64le: spice-server comes from the spice package in this repository
+%ifnarch x86_64 aarch64 loongarch64 ppc64le
 %global have_spice 0
 %endif
 %if 0%{?rhel} >= 9
@@ -3290,6 +3291,9 @@ popd
 
 
 %changelog
+* Thu Dec 17 2026 Trung Lê <8@tle.id.au> - 2:11.1.3-1
+- Build with SPICE on ppc64le, against spice-server from this repository
+
 * Mon Nov 09 2026 Trung Le <8@tle.id.au> - 2:11.1.3-1
 - Make dcbz clear 128 bytes on the 970 in user mode, as Linux does on real
   hardware, so glibc's memset works under qemu-ppc64 -cpu 970
