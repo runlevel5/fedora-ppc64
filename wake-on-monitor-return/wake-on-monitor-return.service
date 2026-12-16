@@ -1,0 +1,13 @@
+[Unit]
+Description=Wake the screen when the monitor (KVM) comes back to this machine
+Documentation=file:///usr/share/doc/wake-on-monitor-return/README.md
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/libexec/wake-on-monitor-return
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
