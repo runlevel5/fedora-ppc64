@@ -1,0 +1,40 @@
+#!/bin/sh
+# Wake the GNOME session when a monitor comes back to this machine.
+#
+# A monitor with a built-in KVM switch (here an MSI MPG 274URDFW) hands its
+# USB hub, and so the keyboard and mouse, to the computer it is showing. When
+# GNOME has blanked the screen there is no signal, so the monitor never comes
+# back to this machine, and no key press can reach it to end the blanking.
+#
+# The monitor does pulse the hotplug line when it turns to this input. On that
+# event, if the screen saver is active, end it. The signal returns, and the
+# monitor then attaches its USB hub here again.
+
+log() { echo "$*"; }
+
+wake() {
+    sleep 2                                   # let the connector state settle
+    grep -qx connected /sys/class/drm/card*-DP-*/status /sys/class/drm/card*-HDMI-*/status 2>/dev/null || return 0
+    active=$(gdbus call --session --dest org.gnome.ScreenSaver \
+                 --object-path /org/gnome/ScreenSaver \
+                 --method org.gnome.ScreenSaver.GetActive 2>/dev/null)
+    case "$active" in
+        *true*)
+            gdbus call --session --dest org.gnome.ScreenSaver \
+                --object-path /org/gnome/ScreenSaver \
+                --method org.gnome.ScreenSaver.SetActive false >/dev/null 2>&1
+            log "monitor returned while blanked: screen woken" ;;
+        *)  log "monitor hotplug: screen not blanked, nothing to do" ;;
+    esac
+}
+
+last=0
+udevadm monitor --kernel --subsystem-match=drm --property | while read -r line; do
+    case "$line" in
+        HOTPLUG=1)
+            now=$(date +%s)
+            [ $((now - last)) -lt 5 ] && continue     # one action per burst
+            last=$now
+            wake ;;
+    esac
+done
