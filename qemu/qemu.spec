@@ -68,7 +68,7 @@
 %global have_numactl 1
 
 %global have_spice 1
-# ppc64le: spice-server comes from the spice package in this repository
+# ppc64le: spice-server comes from Fedora's spice package
 %ifnarch x86_64 aarch64 loongarch64 ppc64le
 %global have_spice 0
 %endif
