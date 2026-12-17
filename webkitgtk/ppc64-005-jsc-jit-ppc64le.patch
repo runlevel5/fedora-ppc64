@@ -11522,7 +11522,7 @@ index 279acea74a0c..dd7be065fc12 100644
                      Value* rotate = m_insertionSet.insert<Value>(m_index, RotR, m_value->origin(), m_value->child(0), newShift);
                      m_value->replaceWithIdentity(rotate);
 diff --git a/Source/JavaScriptCore/b3/B3LowerToAir.cpp b/Source/JavaScriptCore/b3/B3LowerToAir.cpp
-index e607971fa255..ba48505930a0 100644
+index 4e160a8c2927..8326374e09c1 100644
 --- a/Source/JavaScriptCore/b3/B3LowerToAir.cpp
 +++ b/Source/JavaScriptCore/b3/B3LowerToAir.cpp
 @@ -244,6 +244,10 @@ public:
@@ -11686,7 +11686,7 @@ index e607971fa255..ba48505930a0 100644
              RELEASE_ASSERT_NOT_REACHED();
          }
  
-@@ -5741,8 +5793,12 @@ private:
+@@ -5743,8 +5795,12 @@ private:
                  return;
              }
  
@@ -12185,7 +12185,7 @@ index bb9cee9ab871..4d9f96c13630 100644
                              Air::Arg::Kind operandKind = Arg::Imm;
                              Air::Arg operand = Arg::imm(0);
 diff --git a/Source/JavaScriptCore/b3/air/AirOpcode.opcodes b/Source/JavaScriptCore/b3/air/AirOpcode.opcodes
-index 55afdbb3a512..e31c5ac4a0a9 100644
+index 5a9be5618838..aa569d372a04 100644
 --- a/Source/JavaScriptCore/b3/air/AirOpcode.opcodes
 +++ b/Source/JavaScriptCore/b3/air/AirOpcode.opcodes
 @@ -192,7 +192,7 @@ Sub32 U:G:32, UZD:G:32
@@ -12710,7 +12710,7 @@ index 55afdbb3a512..e31c5ac4a0a9 100644
      SIMDInfo, Tmp, Tmp
  
  x86_64: VectorTruncSat U:G:Ptr, U:F:128, D:F:128, S:G:64, S:F:128, S:F:128
-@@ -2089,7 +2107,7 @@ x86_64: VectorTruncSatUnsignedFloat64 U:F:128, D:F:128, S:G:64, S:F:128
+@@ -2092,7 +2110,7 @@ x86_64: VectorTruncSatUnsignedFloat64 U:F:128, D:F:128, S:G:64, S:F:128
  x86_64: VectorConvertUnsigned U:F:128, D:F:128, S:F:128
      Tmp, Tmp, Tmp
  
@@ -12719,7 +12719,7 @@ index 55afdbb3a512..e31c5ac4a0a9 100644
      SIMDInfo, Tmp, Tmp
  
  x86_64: VectorConvertLowSignedInt32 U:F:64, D:F:128
-@@ -2116,7 +2134,7 @@ x86_64: VectorConvertLowUnsignedInt32 U:F:64, D:F:128, S:G:64, S:F:128
+@@ -2119,7 +2137,7 @@ x86_64: VectorConvertLowUnsignedInt32 U:F:64, D:F:128, S:G:64, S:F:128
  64: VectorDemote U:G:Ptr, U:F:128, D:F:128
      SIMDInfo, Tmp, Tmp
  
@@ -12728,7 +12728,7 @@ index 55afdbb3a512..e31c5ac4a0a9 100644
      SimpleAddr, Tmp
  x86_64: VectorLoad8Splat U:G:8, D:F:128, S:F:128
      SimpleAddr, Tmp, Tmp
-@@ -2152,16 +2170,16 @@ x86_64: VectorLoad8Splat U:G:8, D:F:128, S:F:128
+@@ -2155,16 +2173,16 @@ x86_64: VectorLoad8Splat U:G:8, D:F:128, S:F:128
  x86_64: VectorAllTrue U:G:8, U:F:128, ZD:G:32, S:F:128
      SIMDInfo, Tmp, Tmp, Tmp
  
@@ -12748,7 +12748,7 @@ index 55afdbb3a512..e31c5ac4a0a9 100644
      SIMDInfo, Tmp, Tmp
  
  x86_64: VectorExtaddPairwise U:G:8, U:F:128, D:F:128, S:G:64, S:F:128
-@@ -2176,13 +2194,13 @@ arm64: VectorAddPairwise U:G:8, U:F:128, U:F:128, D:F:128
+@@ -2179,13 +2197,13 @@ arm64: VectorAddPairwise U:G:8, U:F:128, U:F:128, D:F:128
  64: VectorAvgRound U:G:8, U:F:128, U:F:128, D:F:128
      SIMDInfo, Tmp, Tmp, Tmp
  
@@ -12764,7 +12764,7 @@ index 55afdbb3a512..e31c5ac4a0a9 100644
      SIMDInfo, Tmp, Tmp, Tmp
  
  x86_64: VectorMulLow U:G:8, U:F:128, U:F:128, D:F:128, S:F:128
-@@ -2194,7 +2212,7 @@ arm64: VectorMulAddLow U:G:8, U:F:128, U:F:128, UD:F:128
+@@ -2197,7 +2215,7 @@ arm64: VectorMulAddLow U:G:8, U:F:128, U:F:128, UD:F:128
  arm64: VectorMulAddHigh U:G:8, U:F:128, U:F:128, UD:F:128
      SIMDInfo, Tmp, Tmp, Tmp
  
@@ -12773,7 +12773,7 @@ index 55afdbb3a512..e31c5ac4a0a9 100644
      Tmp, Tmp, Tmp
  
  x86_64: VectorMulSat U:F:128, U:F:128, D:F:128, S:G:64, S:F:128
-@@ -2203,7 +2221,7 @@ x86_64: VectorMulSat U:F:128, U:F:128, D:F:128, S:G:64, S:F:128
+@@ -2206,7 +2224,7 @@ x86_64: VectorMulSat U:F:128, U:F:128, D:F:128, S:G:64, S:F:128
  arm64: VectorDotProduct U:F:128, U:F:128, D:F:128, S:F:128
      Tmp, Tmp, Tmp, Tmp
  
@@ -12782,7 +12782,7 @@ index 55afdbb3a512..e31c5ac4a0a9 100644
      Tmp, Tmp, Tmp
  
  64: VectorSwizzle U:F:128, U:F:128, D:F:128
-@@ -2212,6 +2230,11 @@ x86_64: VectorDotProduct U:F:128, U:F:128, D:F:128
+@@ -2215,6 +2233,11 @@ x86_64: VectorDotProduct U:F:128, U:F:128, D:F:128
  arm64: VectorSwizzle2 U:F:128, U:F:128, U:F:128, D:F:128
      Tmp, Tmp*, Tmp, Tmp
  
@@ -15418,7 +15418,7 @@ index 32bdc8c2af79..01e5facc8f32 100644
  
  void initialize();
 diff --git a/Source/JavaScriptCore/llint/InPlaceInterpreter64.asm b/Source/JavaScriptCore/llint/InPlaceInterpreter64.asm
-index 0bf90982c49e..f2083e5a2c4b 100644
+index 603d7dba7366..8c124aac9362 100644
 --- a/Source/JavaScriptCore/llint/InPlaceInterpreter64.asm
 +++ b/Source/JavaScriptCore/llint/InPlaceInterpreter64.asm
 @@ -30,7 +30,8 @@ macro saveIPIntRegisters()
@@ -20084,10 +20084,10 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # i32x4.relaxed_trunc_f32x4_u - truncate f32 to unsigned i32 (relaxed semantics)
      popVec(v0)
      if ARM64 or ARM64E
-@@ -8602,6 +9402,10 @@ ipintOp(_simd_i32x4_relaxed_trunc_f32x4_u, macro()
-         emit "vxorps %xmm1, %xmm1, %xmm1"
-         emit "vmaxps %xmm1, %xmm0, %xmm0"
-         emit "vcvttps2dq %xmm0, %xmm0"
+@@ -8607,6 +9407,10 @@ ipintOp(_simd_i32x4_relaxed_trunc_f32x4_u, macro()
+         emit "vxorps %xmm2, %xmm2, %xmm2"
+         emit "vpmaxsd %xmm2, %xmm0, %xmm0"
+         emit "vpaddd %xmm0, %xmm1, %xmm0"
 +    elsif PPC64
 +        emit "xvcvspuxws 34, 32"
 +        emit "xvcmpeqsp 35, 32, 32"
@@ -20095,7 +20095,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8610,7 +9414,7 @@ ipintOp(_simd_i32x4_relaxed_trunc_f32x4_u, macro()
+@@ -8615,7 +9419,7 @@ ipintOp(_simd_i32x4_relaxed_trunc_f32x4_u, macro()
      nextIPIntInstruction()
  end)
  
@@ -20104,7 +20104,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # i32x4.relaxed_trunc_f64x2_s_zero - truncate 2 f64 to signed i32, zero upper lanes
      popVec(v0)
      if ARM64 or ARM64E
-@@ -8618,6 +9422,14 @@ ipintOp(_simd_i32x4_relaxed_trunc_f64x2_s_zero, macro()
+@@ -8623,6 +9427,14 @@ ipintOp(_simd_i32x4_relaxed_trunc_f64x2_s_zero, macro()
          emit "sqxtn v16.2s, v16.2d"
      elsif X86_64
          emit "vcvttpd2dq %xmm0, %xmm0"
@@ -20119,7 +20119,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8626,7 +9438,7 @@ ipintOp(_simd_i32x4_relaxed_trunc_f64x2_s_zero, macro()
+@@ -8631,7 +9443,7 @@ ipintOp(_simd_i32x4_relaxed_trunc_f64x2_s_zero, macro()
      nextIPIntInstruction()
  end)
  
@@ -20128,7 +20128,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # i32x4.relaxed_trunc_f64x2_u_zero - truncate 2 f64 to unsigned i32, zero upper lanes
      popVec(v0)
      if ARM64 or ARM64E
-@@ -8643,6 +9455,14 @@ ipintOp(_simd_i32x4_relaxed_trunc_f64x2_u_zero, macro()
+@@ -8648,6 +9460,14 @@ ipintOp(_simd_i32x4_relaxed_trunc_f64x2_u_zero, macro()
          emit "vroundpd $3, %xmm0, %xmm0"
          emit "vaddpd %xmm1, %xmm0, %xmm0"
          emit "vshufps $0x88, %xmm1, %xmm0, %xmm0"
@@ -20143,7 +20143,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8651,7 +9471,7 @@ ipintOp(_simd_i32x4_relaxed_trunc_f64x2_u_zero, macro()
+@@ -8656,7 +9476,7 @@ ipintOp(_simd_i32x4_relaxed_trunc_f64x2_u_zero, macro()
      nextIPIntInstruction()
  end)
  
@@ -20152,7 +20152,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # f32x4.relaxed_madd - fused multiply-add: a * b + c (or unfused)
      popVec(v2)  # c (addend)
      popVec(v1)  # b
-@@ -8667,6 +9487,9 @@ ipintOp(_simd_f32x4_relaxed_madd, macro()
+@@ -8672,6 +9492,9 @@ ipintOp(_simd_f32x4_relaxed_madd, macro()
          # We have: xmm0=a, xmm1=b, xmm2=c, want: a*b+c
          emit "vmulps %xmm1, %xmm0, %xmm0"
          emit "vaddps %xmm2, %xmm0, %xmm0"
@@ -20162,7 +20162,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8675,7 +9498,7 @@ ipintOp(_simd_f32x4_relaxed_madd, macro()
+@@ -8680,7 +9503,7 @@ ipintOp(_simd_f32x4_relaxed_madd, macro()
      nextIPIntInstruction()
  end)
  
@@ -20171,7 +20171,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # f32x4.relaxed_nmadd - fused negative multiply-add: -(a * b) + c (or unfused)
      popVec(v2)  # c (addend)
      popVec(v1)  # b
-@@ -8689,6 +9512,9 @@ ipintOp(_simd_f32x4_relaxed_nmadd, macro()
+@@ -8694,6 +9517,9 @@ ipintOp(_simd_f32x4_relaxed_nmadd, macro()
          # vfnmadd213ps does: dest = -(dest * src1) + src2
          emit "vmulps %xmm1, %xmm0, %xmm0"
          emit "vsubps %xmm0, %xmm2, %xmm0"
@@ -20181,7 +20181,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8697,7 +9523,7 @@ ipintOp(_simd_f32x4_relaxed_nmadd, macro()
+@@ -8702,7 +9528,7 @@ ipintOp(_simd_f32x4_relaxed_nmadd, macro()
      nextIPIntInstruction()
  end)
  
@@ -20190,7 +20190,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # f64x2.relaxed_madd - fused multiply-add for f64
      popVec(v2)  # c (addend)
      popVec(v1)  # b
-@@ -8708,6 +9534,9 @@ ipintOp(_simd_f64x2_relaxed_madd, macro()
+@@ -8713,6 +9539,9 @@ ipintOp(_simd_f64x2_relaxed_madd, macro()
      elsif X86_64
          emit "vmulpd %xmm1, %xmm0, %xmm0"
          emit "vaddpd %xmm2, %xmm0, %xmm0"
@@ -20200,7 +20200,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8716,7 +9545,7 @@ ipintOp(_simd_f64x2_relaxed_madd, macro()
+@@ -8721,7 +9550,7 @@ ipintOp(_simd_f64x2_relaxed_madd, macro()
      nextIPIntInstruction()
  end)
  
@@ -20209,7 +20209,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # f64x2.relaxed_nmadd - fused negative multiply-add for f64
      popVec(v2)  # c (addend)
      popVec(v1)  # b
-@@ -8727,6 +9556,9 @@ ipintOp(_simd_f64x2_relaxed_nmadd, macro()
+@@ -8732,6 +9561,9 @@ ipintOp(_simd_f64x2_relaxed_nmadd, macro()
      elsif X86_64
          emit "vmulpd %xmm1, %xmm0, %xmm0"
          emit "vsubpd %xmm0, %xmm2, %xmm0"
@@ -20219,7 +20219,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8735,7 +9567,7 @@ ipintOp(_simd_f64x2_relaxed_nmadd, macro()
+@@ -8740,7 +9572,7 @@ ipintOp(_simd_f64x2_relaxed_nmadd, macro()
      nextIPIntInstruction()
  end)
  
@@ -20228,7 +20228,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # i8x16.relaxed_laneselect - select lanes based on mask (relaxed: may use top bit only)
      popVec(v2)  # mask (c)
      popVec(v1)  # b (false lanes)
-@@ -8749,6 +9581,8 @@ ipintOp(_simd_i8x16_relaxed_laneselect, macro()
+@@ -8754,6 +9586,8 @@ ipintOp(_simd_i8x16_relaxed_laneselect, macro()
      elsif X86_64
          # vpblendvb uses high bit of each byte in mask
          emit "vpblendvb %xmm2, %xmm0, %xmm1, %xmm0"
@@ -20237,7 +20237,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8757,7 +9591,7 @@ ipintOp(_simd_i8x16_relaxed_laneselect, macro()
+@@ -8762,7 +9596,7 @@ ipintOp(_simd_i8x16_relaxed_laneselect, macro()
      nextIPIntInstruction()
  end)
  
@@ -20246,7 +20246,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # i16x8.relaxed_laneselect - same as i8x16 (works on bits)
      popVec(v2)  # mask
      popVec(v1)  # b
-@@ -8767,6 +9601,8 @@ ipintOp(_simd_i16x8_relaxed_laneselect, macro()
+@@ -8772,6 +9606,8 @@ ipintOp(_simd_i16x8_relaxed_laneselect, macro()
          emit "mov v16.16b, v18.16b"
      elsif X86_64
          emit "vpblendvb %xmm2, %xmm0, %xmm1, %xmm0"
@@ -20255,7 +20255,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8775,7 +9611,7 @@ ipintOp(_simd_i16x8_relaxed_laneselect, macro()
+@@ -8780,7 +9616,7 @@ ipintOp(_simd_i16x8_relaxed_laneselect, macro()
      nextIPIntInstruction()
  end)
  
@@ -20264,7 +20264,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # i32x4.relaxed_laneselect - same as i8x16 (works on bits)
      popVec(v2)  # mask
      popVec(v1)  # b
-@@ -8785,6 +9621,8 @@ ipintOp(_simd_i32x4_relaxed_laneselect, macro()
+@@ -8790,6 +9626,8 @@ ipintOp(_simd_i32x4_relaxed_laneselect, macro()
          emit "mov v16.16b, v18.16b"
      elsif X86_64
          emit "vpblendvb %xmm2, %xmm0, %xmm1, %xmm0"
@@ -20273,7 +20273,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8793,7 +9631,7 @@ ipintOp(_simd_i32x4_relaxed_laneselect, macro()
+@@ -8798,7 +9636,7 @@ ipintOp(_simd_i32x4_relaxed_laneselect, macro()
      nextIPIntInstruction()
  end)
  
@@ -20282,7 +20282,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # i64x2.relaxed_laneselect - same as i8x16 (works on bits)
      popVec(v2)  # mask
      popVec(v1)  # b
-@@ -8803,6 +9641,8 @@ ipintOp(_simd_i64x2_relaxed_laneselect, macro()
+@@ -8808,6 +9646,8 @@ ipintOp(_simd_i64x2_relaxed_laneselect, macro()
          emit "mov v16.16b, v18.16b"
      elsif X86_64
          emit "vpblendvb %xmm2, %xmm0, %xmm1, %xmm0"
@@ -20291,7 +20291,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8811,7 +9651,7 @@ ipintOp(_simd_i64x2_relaxed_laneselect, macro()
+@@ -8816,7 +9656,7 @@ ipintOp(_simd_i64x2_relaxed_laneselect, macro()
      nextIPIntInstruction()
  end)
  
@@ -20300,7 +20300,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # f32x4.relaxed_min - minimum (relaxed: NaN behavior is implementation defined)
      popVec(v1)
      popVec(v0)
-@@ -8819,6 +9659,13 @@ ipintOp(_simd_f32x4_relaxed_min, macro()
+@@ -8824,6 +9664,13 @@ ipintOp(_simd_f32x4_relaxed_min, macro()
          emit "fmin v16.4s, v16.4s, v17.4s"
      elsif X86_64
          emit "vminps %xmm1, %xmm0, %xmm0"
@@ -20314,7 +20314,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8827,7 +9674,7 @@ ipintOp(_simd_f32x4_relaxed_min, macro()
+@@ -8832,7 +9679,7 @@ ipintOp(_simd_f32x4_relaxed_min, macro()
      nextIPIntInstruction()
  end)
  
@@ -20323,7 +20323,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # f32x4.relaxed_max - maximum (relaxed: NaN behavior is implementation defined)
      popVec(v1)
      popVec(v0)
-@@ -8835,6 +9682,13 @@ ipintOp(_simd_f32x4_relaxed_max, macro()
+@@ -8840,6 +9687,13 @@ ipintOp(_simd_f32x4_relaxed_max, macro()
          emit "fmax v16.4s, v16.4s, v17.4s"
      elsif X86_64
          emit "vmaxps %xmm1, %xmm0, %xmm0"
@@ -20337,7 +20337,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8843,7 +9697,7 @@ ipintOp(_simd_f32x4_relaxed_max, macro()
+@@ -8848,7 +9702,7 @@ ipintOp(_simd_f32x4_relaxed_max, macro()
      nextIPIntInstruction()
  end)
  
@@ -20346,7 +20346,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # f64x2.relaxed_min - minimum for f64
      popVec(v1)
      popVec(v0)
-@@ -8851,6 +9705,13 @@ ipintOp(_simd_f64x2_relaxed_min, macro()
+@@ -8856,6 +9710,13 @@ ipintOp(_simd_f64x2_relaxed_min, macro()
          emit "fmin v16.2d, v16.2d, v17.2d"
      elsif X86_64
          emit "vminpd %xmm1, %xmm0, %xmm0"
@@ -20360,7 +20360,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8859,7 +9720,7 @@ ipintOp(_simd_f64x2_relaxed_min, macro()
+@@ -8864,7 +9725,7 @@ ipintOp(_simd_f64x2_relaxed_min, macro()
      nextIPIntInstruction()
  end)
  
@@ -20369,7 +20369,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # f64x2.relaxed_max - maximum for f64
      popVec(v1)
      popVec(v0)
-@@ -8867,6 +9728,13 @@ ipintOp(_simd_f64x2_relaxed_max, macro()
+@@ -8872,6 +9733,13 @@ ipintOp(_simd_f64x2_relaxed_max, macro()
          emit "fmax v16.2d, v16.2d, v17.2d"
      elsif X86_64
          emit "vmaxpd %xmm1, %xmm0, %xmm0"
@@ -20383,7 +20383,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8875,7 +9743,7 @@ ipintOp(_simd_f64x2_relaxed_max, macro()
+@@ -8880,7 +9748,7 @@ ipintOp(_simd_f64x2_relaxed_max, macro()
      nextIPIntInstruction()
  end)
  
@@ -20392,7 +20392,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # i16x8.relaxed_q15mulr_s - Q15 multiply with rounding (relaxed: saturation behavior is implementation defined)
      popVec(v1)
      popVec(v0)
-@@ -8883,6 +9751,9 @@ ipintOp(_simd_i16x8_relaxed_q15mulr_s, macro()
+@@ -8888,6 +9756,9 @@ ipintOp(_simd_i16x8_relaxed_q15mulr_s, macro()
          emit "sqrdmulh v16.8h, v16.8h, v17.8h"
      elsif X86_64
          emit "vpmulhrsw %xmm1, %xmm0, %xmm0"
@@ -20402,7 +20402,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8891,7 +9762,7 @@ ipintOp(_simd_i16x8_relaxed_q15mulr_s, macro()
+@@ -8896,7 +9767,7 @@ ipintOp(_simd_i16x8_relaxed_q15mulr_s, macro()
      nextIPIntInstruction()
  end)
  
@@ -20411,7 +20411,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # i16x8.relaxed_dot_i8x16_i7x16_s - dot product of signed i8 and unsigned i7, producing i16
      popVec(v1)  # b (interpreted as i7x16, which fits in unsigned byte)
      popVec(v0)  # a (signed i8x16)
-@@ -8907,6 +9778,10 @@ ipintOp(_simd_i16x8_relaxed_dot_i8x16_i7x16_s, macro()
+@@ -8912,6 +9783,10 @@ ipintOp(_simd_i16x8_relaxed_dot_i8x16_i7x16_s, macro()
          # vpmaddubsw: treats first operand as unsigned, second as signed
          # Swapped order: xmm0=signed, xmm1=unsigned-like
          emit "vpmaddubsw %xmm0, %xmm1, %xmm0"
@@ -20422,7 +20422,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -8915,7 +9790,7 @@ ipintOp(_simd_i16x8_relaxed_dot_i8x16_i7x16_s, macro()
+@@ -8920,7 +9795,7 @@ ipintOp(_simd_i16x8_relaxed_dot_i8x16_i7x16_s, macro()
      nextIPIntInstruction()
  end)
  
@@ -20431,7 +20431,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      # i32x4.relaxed_dot_i8x16_i7x16_add_s - dot product + add
      # Computes: sum of (a[i] * b[i]) for groups of 4, then adds c
      popVec(v2)  # c (addend)
-@@ -8936,6 +9811,12 @@ ipintOp(_simd_i32x4_relaxed_dot_i8x16_i7x16_add_s, macro()
+@@ -8941,6 +9816,12 @@ ipintOp(_simd_i32x4_relaxed_dot_i8x16_i7x16_add_s, macro()
          emit "vpsrlw $15, %xmm3, %xmm3"
          emit "vpmaddwd %xmm3, %xmm0, %xmm0"
          emit "vpaddd %xmm2, %xmm0, %xmm0"
@@ -20444,7 +20444,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          break # Not implemented
      end
-@@ -9031,10 +9912,42 @@ macro weakCASLoopQuad(mem, value, scratch1AndOldValue, scratch2, fn)
+@@ -9036,10 +9917,42 @@ macro weakCASLoopQuad(mem, value, scratch1AndOldValue, scratch2, fn)
      end
  end
  
@@ -20487,7 +20487,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          error
      end
-@@ -9044,6 +9957,10 @@ macro doI64AtomicLoad(mem, dst)
+@@ -9049,6 +9962,10 @@ macro doI64AtomicLoad(mem, dst)
      checkAlignment8(mem, _ipint_throw_UnalignedMemoryAccess)
      if ARM64 or ARM64E or X86_64
          atomicloadq [mem], dst
@@ -20498,7 +20498,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          error
      end
-@@ -9053,6 +9970,10 @@ macro doI32AtomicLoad8(mem, dst)
+@@ -9058,6 +9975,10 @@ macro doI32AtomicLoad8(mem, dst)
      noAlignmentCheck(mem, _ipint_throw_UnalignedMemoryAccess)
      if ARM64 or ARM64E or X86_64
          atomicloadb [mem], dst
@@ -20509,7 +20509,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          error
      end
-@@ -9062,6 +9983,10 @@ macro doI32AtomicLoad16(mem, dst)
+@@ -9067,6 +9988,10 @@ macro doI32AtomicLoad16(mem, dst)
      checkAlignment2(mem, _ipint_throw_UnalignedMemoryAccess)
      if ARM64 or ARM64E or X86_64
          atomicloadh [mem], dst
@@ -20520,7 +20520,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          error
      end
-@@ -9071,6 +9996,10 @@ macro doI64AtomicLoad8(mem, dst)
+@@ -9076,6 +10001,10 @@ macro doI64AtomicLoad8(mem, dst)
      noAlignmentCheck(mem, _ipint_throw_UnalignedMemoryAccess)
      if ARM64 or ARM64E or X86_64
          atomicloadb [mem], dst
@@ -20531,7 +20531,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          error
      end
-@@ -9080,6 +10009,10 @@ macro doI64AtomicLoad16(mem, dst)
+@@ -9085,6 +10014,10 @@ macro doI64AtomicLoad16(mem, dst)
      checkAlignment2(mem, _ipint_throw_UnalignedMemoryAccess)
      if ARM64 or ARM64E or X86_64
          atomicloadh [mem], dst
@@ -20542,7 +20542,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          error
      end
-@@ -9089,6 +10022,10 @@ macro doI64AtomicLoad32(mem, dst)
+@@ -9094,6 +10027,10 @@ macro doI64AtomicLoad32(mem, dst)
      checkAlignment4(mem, _ipint_throw_UnalignedMemoryAccess)
      if ARM64 or ARM64E or X86_64
          atomicloadi [mem], dst
@@ -20553,7 +20553,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      else
          error
      end
-@@ -9101,7 +10038,7 @@ macro doI32AtomicStore(mem, val, memCopy, scratch)
+@@ -9106,7 +10043,7 @@ macro doI32AtomicStore(mem, val, memCopy, scratch)
          atomicxchgi val, [memCopy], val
      elsif X86_64
          atomicxchgi val, [memCopy]
@@ -20562,7 +20562,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9117,7 +10054,7 @@ macro doI64AtomicStore(mem, val, memCopy, scratch)
+@@ -9122,7 +10059,7 @@ macro doI64AtomicStore(mem, val, memCopy, scratch)
          atomicxchgq val, [memCopy], val
      elsif X86_64
          atomicxchgq val, [memCopy]
@@ -20571,7 +20571,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopQuad(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9133,7 +10070,7 @@ macro doI32AtomicStore8(mem, val, memCopy, scratch)
+@@ -9138,7 +10075,7 @@ macro doI32AtomicStore8(mem, val, memCopy, scratch)
          atomicxchgb val, [memCopy], val
      elsif X86_64
          atomicxchgb val, [memCopy]
@@ -20580,7 +20580,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9149,7 +10086,7 @@ macro doI32AtomicStore16(mem, val, memCopy, scratch)
+@@ -9154,7 +10091,7 @@ macro doI32AtomicStore16(mem, val, memCopy, scratch)
          atomicxchgh val, [memCopy], val
      elsif X86_64
          atomicxchgh val, [memCopy]
@@ -20589,7 +20589,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9165,7 +10102,7 @@ macro doI64AtomicStore8(mem, val, memCopy, scratch)
+@@ -9170,7 +10107,7 @@ macro doI64AtomicStore8(mem, val, memCopy, scratch)
          atomicxchgb val, [memCopy], val
      elsif X86_64
          atomicxchgb val, [memCopy]
@@ -20598,7 +20598,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9181,7 +10118,7 @@ macro doI64AtomicStore16(mem, val, memCopy, scratch)
+@@ -9186,7 +10123,7 @@ macro doI64AtomicStore16(mem, val, memCopy, scratch)
          atomicxchgh val, [memCopy], val
      elsif X86_64
          atomicxchgh val, [memCopy]
@@ -20607,7 +20607,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9197,7 +10134,7 @@ macro doI64AtomicStore32(mem, val, memCopy, scratch)
+@@ -9202,7 +10139,7 @@ macro doI64AtomicStore32(mem, val, memCopy, scratch)
          atomicxchgi val, [memCopy], val
      elsif X86_64
          atomicxchgi val, [memCopy]
@@ -20616,7 +20616,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9214,7 +10151,7 @@ macro doI32AtomicRmwAdd(mem, val, memCopy, scratch)
+@@ -9219,7 +10156,7 @@ macro doI32AtomicRmwAdd(mem, val, memCopy, scratch)
      elsif X86_64
          atomicxchgaddi val, [memCopy]
          move val, mem
@@ -20625,7 +20625,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              addi value, oldValue, newValue
          end)
-@@ -9231,7 +10168,7 @@ macro doI64AtomicRmwAdd(mem, val, memCopy, scratch)
+@@ -9236,7 +10173,7 @@ macro doI64AtomicRmwAdd(mem, val, memCopy, scratch)
      elsif X86_64
          atomicxchgaddq val, [memCopy]
          move val, mem
@@ -20634,7 +20634,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopQuad(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              addq value, oldValue, newValue
          end)
-@@ -9249,7 +10186,7 @@ macro doI32AtomicRmwAdd8(mem, val, memCopy, scratch)
+@@ -9254,7 +10191,7 @@ macro doI32AtomicRmwAdd8(mem, val, memCopy, scratch)
          atomicxchgaddb val, [memCopy]
          move val, mem
          andi 0xff, mem
@@ -20643,7 +20643,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              addi value, oldValue, newValue
          end)
-@@ -9267,7 +10204,7 @@ macro doI32AtomicRmwAdd16(mem, val, memCopy, scratch)
+@@ -9272,7 +10209,7 @@ macro doI32AtomicRmwAdd16(mem, val, memCopy, scratch)
          atomicxchgaddh val, [memCopy]
          move val, mem
          andi 0xffff, mem
@@ -20652,7 +20652,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              addi value, oldValue, newValue
          end)
-@@ -9285,7 +10222,7 @@ macro doI64AtomicRmwAdd8(mem, val, memCopy, scratch)
+@@ -9290,7 +10227,7 @@ macro doI64AtomicRmwAdd8(mem, val, memCopy, scratch)
          atomicxchgaddb val, [memCopy]
          move val, mem
          andi 0xff, mem
@@ -20661,7 +20661,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              addi value, oldValue, newValue
          end)
-@@ -9303,7 +10240,7 @@ macro doI64AtomicRmwAdd16(mem, val, memCopy, scratch)
+@@ -9308,7 +10245,7 @@ macro doI64AtomicRmwAdd16(mem, val, memCopy, scratch)
          atomicxchgaddh val, [memCopy]
          move val, mem
          andi 0xffff, mem
@@ -20670,7 +20670,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              addi value, oldValue, newValue
          end)
-@@ -9321,7 +10258,7 @@ macro doI64AtomicRmwAdd32(mem, val, memCopy, scratch)
+@@ -9326,7 +10263,7 @@ macro doI64AtomicRmwAdd32(mem, val, memCopy, scratch)
          atomicxchgaddi val, [memCopy]
          move val, mem
          ori 0, mem
@@ -20679,7 +20679,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              addi value, oldValue, newValue
          end)
-@@ -9340,7 +10277,7 @@ macro doI32AtomicRmwSub(mem, val, memCopy, scratch)
+@@ -9345,7 +10282,7 @@ macro doI32AtomicRmwSub(mem, val, memCopy, scratch)
          negi val
          atomicxchgaddi val, [memCopy]
          move val, mem
@@ -20688,7 +20688,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              subi oldValue, value, newValue
          end)
-@@ -9359,7 +10296,7 @@ macro doI64AtomicRmwSub(mem, val, memCopy, scratch)
+@@ -9364,7 +10301,7 @@ macro doI64AtomicRmwSub(mem, val, memCopy, scratch)
          negq val
          atomicxchgaddq val, [memCopy]
          move val, mem
@@ -20697,7 +20697,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopQuad(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              subq oldValue, value, newValue
          end)
-@@ -9379,7 +10316,7 @@ macro doI32AtomicRmwSub8(mem, val, memCopy, scratch)
+@@ -9384,7 +10321,7 @@ macro doI32AtomicRmwSub8(mem, val, memCopy, scratch)
          atomicxchgaddb val, [memCopy]
          move val, mem
          andi 0xff, mem
@@ -20706,7 +20706,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              subi oldValue, value, newValue
          end)
-@@ -9399,7 +10336,7 @@ macro doI32AtomicRmwSub16(mem, val, memCopy, scratch)
+@@ -9404,7 +10341,7 @@ macro doI32AtomicRmwSub16(mem, val, memCopy, scratch)
          atomicxchgaddh val, [memCopy]
          move val, mem
          andi 0xffff, mem
@@ -20715,7 +20715,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              subi oldValue, value, newValue
          end)
-@@ -9419,7 +10356,7 @@ macro doI64AtomicRmwSub8(mem, val, memCopy, scratch)
+@@ -9424,7 +10361,7 @@ macro doI64AtomicRmwSub8(mem, val, memCopy, scratch)
          atomicxchgaddb val, [memCopy]
          move val, mem
          andi 0xff, mem
@@ -20724,7 +20724,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              subi oldValue, value, newValue
          end)
-@@ -9439,7 +10376,7 @@ macro doI64AtomicRmwSub16(mem, val, memCopy, scratch)
+@@ -9444,7 +10381,7 @@ macro doI64AtomicRmwSub16(mem, val, memCopy, scratch)
          atomicxchgaddh val, [memCopy]
          move val, mem
          andi 0xffff, mem
@@ -20733,7 +20733,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              subi oldValue, value, newValue
          end)
-@@ -9459,7 +10396,7 @@ macro doI64AtomicRmwSub32(mem, val, memCopy, scratch)
+@@ -9464,7 +10401,7 @@ macro doI64AtomicRmwSub32(mem, val, memCopy, scratch)
          atomicxchgaddi val, [memCopy]
          move val, mem
          ori 0, mem
@@ -20742,7 +20742,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              subi oldValue, value, newValue
          end)
-@@ -9478,7 +10415,7 @@ macro doI32AtomicRmwAnd(mem, val, memCopy, scratch)
+@@ -9483,7 +10420,7 @@ macro doI32AtomicRmwAnd(mem, val, memCopy, scratch)
          weakCASLoopInt(memCopy, val, mem, scratch, macro (value, dst)
              andq value, dst
          end)
@@ -20751,7 +20751,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              andi value, oldValue, newValue
          end)
-@@ -9497,7 +10434,7 @@ macro doI64AtomicRmwAnd(mem, val, memCopy, scratch)
+@@ -9502,7 +10439,7 @@ macro doI64AtomicRmwAnd(mem, val, memCopy, scratch)
          weakCASLoopQuad(memCopy, val, mem, scratch, macro (value, dst)
              andq value, dst
          end)
@@ -20760,7 +20760,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopQuad(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              andq value, oldValue, newValue
          end)
-@@ -9516,7 +10453,7 @@ macro doI32AtomicRmwAnd8(mem, val, memCopy, scratch)
+@@ -9521,7 +10458,7 @@ macro doI32AtomicRmwAnd8(mem, val, memCopy, scratch)
          weakCASLoopByte(memCopy, val, mem, scratch, macro (value, dst)
              andq value, dst
          end)
@@ -20769,7 +20769,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              andi value, oldValue, newValue
          end)
-@@ -9535,7 +10472,7 @@ macro doI32AtomicRmwAnd16(mem, val, memCopy, scratch)
+@@ -9540,7 +10477,7 @@ macro doI32AtomicRmwAnd16(mem, val, memCopy, scratch)
          weakCASLoopHalf(memCopy, val, mem, scratch, macro (value, dst)
              andq value, dst
          end)
@@ -20778,7 +20778,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              andi value, oldValue, newValue
          end)
-@@ -9554,7 +10491,7 @@ macro doI64AtomicRmwAnd8(mem, val, memCopy, scratch)
+@@ -9559,7 +10496,7 @@ macro doI64AtomicRmwAnd8(mem, val, memCopy, scratch)
          weakCASLoopByte(memCopy, val, mem, scratch, macro (value, dst)
              andq value, dst
          end)
@@ -20787,7 +20787,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              andi value, oldValue, newValue
          end)
-@@ -9573,7 +10510,7 @@ macro doI64AtomicRmwAnd16(mem, val, memCopy, scratch)
+@@ -9578,7 +10515,7 @@ macro doI64AtomicRmwAnd16(mem, val, memCopy, scratch)
          weakCASLoopHalf(memCopy, val, mem, scratch, macro (value, dst)
              andq value, dst
          end)
@@ -20796,7 +20796,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              andi value, oldValue, newValue
          end)
-@@ -9592,7 +10529,7 @@ macro doI64AtomicRmwAnd32(mem, val, memCopy, scratch)
+@@ -9597,7 +10534,7 @@ macro doI64AtomicRmwAnd32(mem, val, memCopy, scratch)
          weakCASLoopInt(memCopy, val, mem, scratch, macro (value, dst)
              andq value, dst
          end)
@@ -20805,7 +20805,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              andi value, oldValue, newValue
          end)
-@@ -9610,7 +10547,7 @@ macro doI32AtomicRmwOr(mem, val, memCopy, scratch)
+@@ -9615,7 +10552,7 @@ macro doI32AtomicRmwOr(mem, val, memCopy, scratch)
          weakCASLoopInt(memCopy, val, mem, scratch, macro (value, dst)
              ori value, dst
          end)
@@ -20814,7 +20814,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              ori value, oldValue, newValue
          end)
-@@ -9628,7 +10565,7 @@ macro doI64AtomicRmwOr(mem, val, memCopy, scratch)
+@@ -9633,7 +10570,7 @@ macro doI64AtomicRmwOr(mem, val, memCopy, scratch)
          weakCASLoopQuad(memCopy, val, mem, scratch, macro (value, dst)
              orq value, dst
          end)
@@ -20823,7 +20823,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopQuad(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              orq value, oldValue, newValue
          end)
-@@ -9646,7 +10583,7 @@ macro doI32AtomicRmwOr8(mem, val, memCopy, scratch)
+@@ -9651,7 +10588,7 @@ macro doI32AtomicRmwOr8(mem, val, memCopy, scratch)
          weakCASLoopByte(memCopy, val, mem, scratch, macro (value, dst)
              orq value, dst
          end)
@@ -20832,7 +20832,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              ori value, oldValue, newValue
          end)
-@@ -9664,7 +10601,7 @@ macro doI32AtomicRmwOr16(mem, val, memCopy, scratch)
+@@ -9669,7 +10606,7 @@ macro doI32AtomicRmwOr16(mem, val, memCopy, scratch)
          weakCASLoopHalf(memCopy, val, mem, scratch, macro (value, dst)
              orq value, dst
          end)
@@ -20841,7 +20841,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              ori value, oldValue, newValue
          end)
-@@ -9682,7 +10619,7 @@ macro doI64AtomicRmwOr8(mem, val, memCopy, scratch)
+@@ -9687,7 +10624,7 @@ macro doI64AtomicRmwOr8(mem, val, memCopy, scratch)
          weakCASLoopByte(memCopy, val, mem, scratch, macro (value, dst)
              orq value, dst
          end)
@@ -20850,7 +20850,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              ori value, oldValue, newValue
          end)
-@@ -9700,7 +10637,7 @@ macro doI64AtomicRmwOr16(mem, val, memCopy, scratch)
+@@ -9705,7 +10642,7 @@ macro doI64AtomicRmwOr16(mem, val, memCopy, scratch)
          weakCASLoopHalf(memCopy, val, mem, scratch, macro (value, dst)
              orq value, dst
          end)
@@ -20859,7 +20859,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              ori value, oldValue, newValue
          end)
-@@ -9718,7 +10655,7 @@ macro doI64AtomicRmwOr32(mem, val, memCopy, scratch)
+@@ -9723,7 +10660,7 @@ macro doI64AtomicRmwOr32(mem, val, memCopy, scratch)
          weakCASLoopInt(memCopy, val, mem, scratch, macro (value, dst)
              orq value, dst
          end)
@@ -20868,7 +20868,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              ori value, oldValue, newValue
          end)
-@@ -9736,7 +10673,7 @@ macro doI32AtomicRmwXor(mem, val, memCopy, scratch)
+@@ -9741,7 +10678,7 @@ macro doI32AtomicRmwXor(mem, val, memCopy, scratch)
          weakCASLoopInt(memCopy, val, mem, scratch, macro (value, dst)
              xorq value, dst
          end)
@@ -20877,7 +20877,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              xori value, oldValue, newValue
          end)
-@@ -9754,7 +10691,7 @@ macro doI64AtomicRmwXor(mem, val, memCopy, scratch)
+@@ -9759,7 +10696,7 @@ macro doI64AtomicRmwXor(mem, val, memCopy, scratch)
          weakCASLoopQuad(memCopy, val, mem, scratch, macro (value, dst)
              xorq value, dst
          end)
@@ -20886,7 +20886,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopQuad(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              xorq value, oldValue, newValue
          end)
-@@ -9772,7 +10709,7 @@ macro doI32AtomicRmwXor8(mem, val, memCopy, scratch)
+@@ -9777,7 +10714,7 @@ macro doI32AtomicRmwXor8(mem, val, memCopy, scratch)
          weakCASLoopByte(memCopy, val, mem, scratch, macro (value, dst)
              xorq value, dst
          end)
@@ -20895,7 +20895,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              xori value, oldValue, newValue
          end)
-@@ -9790,7 +10727,7 @@ macro doI32AtomicRmwXor16(mem, val, memCopy, scratch)
+@@ -9795,7 +10732,7 @@ macro doI32AtomicRmwXor16(mem, val, memCopy, scratch)
          weakCASLoopHalf(memCopy, val, mem, scratch, macro (value, dst)
              xorq value, dst
          end)
@@ -20904,7 +20904,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              xori value, oldValue, newValue
          end)
-@@ -9808,7 +10745,7 @@ macro doI64AtomicRmwXor8(mem, val, memCopy, scratch)
+@@ -9813,7 +10750,7 @@ macro doI64AtomicRmwXor8(mem, val, memCopy, scratch)
          weakCASLoopByte(memCopy, val, mem, scratch, macro (value, dst)
              xorq value, dst
          end)
@@ -20913,7 +20913,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              xori value, oldValue, newValue
          end)
-@@ -9826,7 +10763,7 @@ macro doI64AtomicRmwXor16(mem, val, memCopy, scratch)
+@@ -9831,7 +10768,7 @@ macro doI64AtomicRmwXor16(mem, val, memCopy, scratch)
          weakCASLoopHalf(memCopy, val, mem, scratch, macro (value, dst)
              xorq value, dst
          end)
@@ -20922,7 +20922,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              xori value, oldValue, newValue
          end)
-@@ -9844,7 +10781,7 @@ macro doI64AtomicRmwXor32(mem, val, memCopy, scratch)
+@@ -9849,7 +10786,7 @@ macro doI64AtomicRmwXor32(mem, val, memCopy, scratch)
          weakCASLoopInt(memCopy, val, mem, scratch, macro (value, dst)
              xorq value, dst
          end)
@@ -20931,7 +20931,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              xori value, oldValue, newValue
          end)
-@@ -9862,7 +10799,7 @@ macro doI32AtomicRmwXchg(mem, val, memCopy, scratch)
+@@ -9867,7 +10804,7 @@ macro doI32AtomicRmwXchg(mem, val, memCopy, scratch)
          weakCASLoopInt(memCopy, val, mem, scratch, macro (value, dst)
              move value, dst
          end)
@@ -20940,7 +20940,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9880,7 +10817,7 @@ macro doI64AtomicRmwXchg(mem, val, memCopy, scratch)
+@@ -9885,7 +10822,7 @@ macro doI64AtomicRmwXchg(mem, val, memCopy, scratch)
          weakCASLoopQuad(memCopy, val, mem, scratch, macro (value, dst)
              move value, dst
          end)
@@ -20949,7 +20949,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopQuad(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9898,7 +10835,7 @@ macro doI32AtomicRmwXchg8(mem, val, memCopy, scratch)
+@@ -9903,7 +10840,7 @@ macro doI32AtomicRmwXchg8(mem, val, memCopy, scratch)
          weakCASLoopByte(memCopy, val, mem, scratch, macro (value, dst)
              move value, dst
          end)
@@ -20958,7 +20958,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9916,7 +10853,7 @@ macro doI32AtomicRmwXchg16(mem, val, memCopy, scratch)
+@@ -9921,7 +10858,7 @@ macro doI32AtomicRmwXchg16(mem, val, memCopy, scratch)
          weakCASLoopHalf(memCopy, val, mem, scratch, macro (value, dst)
              move value, dst
          end)
@@ -20967,7 +20967,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9934,7 +10871,7 @@ macro doI64AtomicRmwXchg8(mem, val, memCopy, scratch)
+@@ -9939,7 +10876,7 @@ macro doI64AtomicRmwXchg8(mem, val, memCopy, scratch)
          weakCASLoopByte(memCopy, val, mem, scratch, macro (value, dst)
              move value, dst
          end)
@@ -20976,7 +20976,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopByte(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9952,7 +10889,7 @@ macro doI64AtomicRmwXchg16(mem, val, memCopy, scratch)
+@@ -9957,7 +10894,7 @@ macro doI64AtomicRmwXchg16(mem, val, memCopy, scratch)
          weakCASLoopHalf(memCopy, val, mem, scratch, macro (value, dst)
              move value, dst
          end)
@@ -20985,7 +20985,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopHalf(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9970,7 +10907,7 @@ macro doI64AtomicRmwXchg32(mem, val, memCopy, scratch)
+@@ -9975,7 +10912,7 @@ macro doI64AtomicRmwXchg32(mem, val, memCopy, scratch)
          weakCASLoopInt(memCopy, val, mem, scratch, macro (value, dst)
              move value, dst
          end)
@@ -20994,7 +20994,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASLoopInt(memCopy, val, mem, scratch, macro(value, oldValue, newValue)
              move value, newValue
          end)
-@@ -9986,7 +10923,7 @@ macro doI32AtomicCmpxchg(mem, expected, newVal, memCopy, scratch)
+@@ -9991,7 +10928,7 @@ macro doI32AtomicCmpxchg(mem, expected, newVal, memCopy, scratch)
      andq 0xffffffff, mem
      if ARM64E or X86_64
          atomicweakcasi mem, newVal, [memCopy]
@@ -21003,7 +21003,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASExchangeInt(memCopy, newVal, mem, scratch, expected)
      else
          error
-@@ -9999,7 +10936,7 @@ macro doI64AtomicCmpxchg(mem, expected, newVal, memCopy, scratch)
+@@ -10004,7 +10941,7 @@ macro doI64AtomicCmpxchg(mem, expected, newVal, memCopy, scratch)
      move expected, mem
      if ARM64E or X86_64
          atomicweakcasq mem, newVal, [memCopy]
@@ -21012,7 +21012,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASExchangeQuad(memCopy, newVal, mem, scratch, expected)
      else
          error
-@@ -10013,7 +10950,7 @@ macro doI32AtomicCmpxchg8(mem, expected, newVal, memCopy, scratch)
+@@ -10018,7 +10955,7 @@ macro doI32AtomicCmpxchg8(mem, expected, newVal, memCopy, scratch)
      andq 0xff, mem
      if ARM64E or X86_64
          atomicweakcasb mem, newVal, [memCopy]
@@ -21021,7 +21021,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASExchangeByte(memCopy, newVal, mem, scratch, expected)
      else
          error
-@@ -10027,7 +10964,7 @@ macro doI32AtomicCmpxchg16(mem, expected, newVal, memCopy, scratch)
+@@ -10032,7 +10969,7 @@ macro doI32AtomicCmpxchg16(mem, expected, newVal, memCopy, scratch)
      andq 0xffff, mem
      if ARM64E or X86_64
          atomicweakcash mem, newVal, [memCopy]
@@ -21030,7 +21030,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASExchangeHalf(memCopy, newVal, mem, scratch, expected)
      else
          error
-@@ -10041,7 +10978,7 @@ macro doI64AtomicCmpxchg8(mem, expected, newVal, memCopy, scratch)
+@@ -10046,7 +10983,7 @@ macro doI64AtomicCmpxchg8(mem, expected, newVal, memCopy, scratch)
      andq 0xff, mem
      if ARM64E or X86_64
          atomicweakcasb mem, newVal, [memCopy]
@@ -21039,7 +21039,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASExchangeByte(memCopy, newVal, mem, scratch, expected)
      else
          error
-@@ -10055,7 +10992,7 @@ macro doI64AtomicCmpxchg16(mem, expected, newVal, memCopy, scratch)
+@@ -10060,7 +10997,7 @@ macro doI64AtomicCmpxchg16(mem, expected, newVal, memCopy, scratch)
      andq 0xffff, mem
      if ARM64E or X86_64
          atomicweakcash mem, newVal, [memCopy]
@@ -21048,7 +21048,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASExchangeHalf(memCopy, newVal, mem, scratch, expected)
      else
          error
-@@ -10069,7 +11006,7 @@ macro doI64AtomicCmpxchg32(mem, expected, newVal, memCopy, scratch)
+@@ -10074,7 +11011,7 @@ macro doI64AtomicCmpxchg32(mem, expected, newVal, memCopy, scratch)
      andq 0xffffffff, mem
      if ARM64E or X86_64
          atomicweakcasi mem, newVal, [memCopy]
@@ -21057,7 +21057,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
          weakCASExchangeInt(memCopy, newVal, mem, scratch, expected)
      else
          error
-@@ -10729,7 +11666,7 @@ ipintAtomicOp(_i64_atomic_rmw32_xchg_u, macro()
+@@ -10734,7 +11671,7 @@ ipintAtomicOp(_i64_atomic_rmw32_xchg_u, macro()
  end)
  
  macro weakCASExchangeByte(mem, value, expected, scratch, scratch2)
@@ -21066,7 +21066,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      validateOpcodeConfig(scratch2)
      .loop:
          loadlinkacqb [mem], scratch2
-@@ -10749,7 +11686,7 @@ macro weakCASExchangeByte(mem, value, expected, scratch, scratch2)
+@@ -10754,7 +11691,7 @@ macro weakCASExchangeByte(mem, value, expected, scratch, scratch2)
  end
  
  macro weakCASExchangeHalf(mem, value, expected, scratch, scratch2)
@@ -21075,7 +21075,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      validateOpcodeConfig(scratch2)
      .loop:
          loadlinkacqh [mem], scratch2
-@@ -10769,7 +11706,7 @@ macro weakCASExchangeHalf(mem, value, expected, scratch, scratch2)
+@@ -10774,7 +11711,7 @@ macro weakCASExchangeHalf(mem, value, expected, scratch, scratch2)
  end
  
  macro weakCASExchangeInt(mem, value, expected, scratch, scratch2)
@@ -21084,7 +21084,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      validateOpcodeConfig(scratch2)
      .loop:
          loadlinkacqi [mem], scratch2
-@@ -10789,7 +11726,7 @@ macro weakCASExchangeInt(mem, value, expected, scratch, scratch2)
+@@ -10794,7 +11731,7 @@ macro weakCASExchangeInt(mem, value, expected, scratch, scratch2)
  end
  
  macro weakCASExchangeQuad(mem, value, expected, scratch, scratch2)
@@ -21093,7 +21093,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      validateOpcodeConfig(scratch2)
      .loop:
          loadlinkacqq [mem], scratch2
-@@ -11781,7 +12718,14 @@ macro mintArgDispatch()
+@@ -11786,7 +12723,14 @@ macro mintArgDispatch()
      addq 1, MC
      bigteq sc0, (constexpr IPInt::CallArgumentBytecode::NumOpcodes), _ipint_mint_arg_dispatch_err
      lshiftq (constexpr (WTF::fastLog2(JSC::IPInt::alignMInt))), sc0
@@ -21109,7 +21109,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      pcrtoaddr _mint_begin, csr4
      addq sc0, csr4
      jmp csr4
-@@ -11789,6 +12733,8 @@ elsif X86_64
+@@ -11794,6 +12738,8 @@ elsif X86_64
      pcrtoaddr _mint_begin, PC
      addq PC, sc0
      jmp sc0
@@ -21118,7 +21118,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
  end
  end
  
-@@ -11797,7 +12743,8 @@ macro mintRetDispatch()
+@@ -11802,7 +12748,8 @@ macro mintRetDispatch()
      addq 1, MC
      bigteq sc0, (constexpr IPInt::CallResultBytecode::NumOpcodes), _ipint_mint_ret_dispatch_err
      lshiftq (constexpr (WTF::fastLog2(JSC::IPInt::alignMInt))), sc0
@@ -21128,7 +21128,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      pcrtoaddr _mint_begin_return, csr4
      addq sc0, csr4
      jmp csr4
-@@ -11805,6 +12752,8 @@ elsif X86_64
+@@ -11810,6 +12757,8 @@ elsif X86_64
      pcrtoaddr _mint_begin_return, PC
      addq PC, sc0
      jmp sc0
@@ -21137,7 +21137,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
  end
  end
  
-@@ -11975,11 +12924,15 @@ if ARM64 or ARM64E
+@@ -11980,11 +12929,15 @@ if ARM64 or ARM64E
      # t2 is safe here because r1==t1 on ARM64 (t2 is x2, a distinct register).
      loadpairq [t4], t2, t5
      storepairq t2, t5, -RestoreFrameSize[t4]
@@ -21154,7 +21154,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
  end
      addp 16, t4
      jmp .ipint_restore_frame_copy_loop
-@@ -12081,9 +13034,11 @@ end
+@@ -12086,9 +13039,11 @@ end
  
      if ARM64 or ARM64E
          loadpairq -0x10[cfr], t0, t1
@@ -21167,7 +21167,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      end
  
      push t0, t1
-@@ -12131,7 +13086,7 @@ mintAlign(_a1)
+@@ -12136,7 +13091,7 @@ mintAlign(_a1)
      mintArgDispatch()
  
  mintAlign(_a2)
@@ -21176,7 +21176,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      mintPop(a2)
      mintArgDispatch()
  else
-@@ -12139,7 +13094,7 @@ else
+@@ -12144,7 +13099,7 @@ else
  end
  
  mintAlign(_a3)
@@ -21185,7 +21185,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      mintPop(a3)
      mintArgDispatch()
  else
-@@ -12147,7 +13102,7 @@ else
+@@ -12152,7 +13107,7 @@ else
  end
  
  mintAlign(_a4)
@@ -21194,7 +21194,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      mintPop(a4)
      mintArgDispatch()
  else
-@@ -12155,15 +13110,18 @@ else
+@@ -12160,15 +13115,18 @@ else
  end
  
  mintAlign(_a5)
@@ -21215,7 +21215,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      mintPop(a6)
      mintArgDispatch()
  else
-@@ -12171,7 +13129,7 @@ else
+@@ -12176,7 +13134,7 @@ else
  end
  
  mintAlign(_a7)
@@ -21224,7 +21224,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      mintPop(a7)
      mintArgDispatch()
  else
-@@ -12300,6 +13258,59 @@ mintAlign(_tail_call)
+@@ -12305,6 +13263,59 @@ mintAlign(_tail_call)
  
  # CallArgumentBytecode::Call (0x1b)
  mintAlign(_call)
@@ -21284,7 +21284,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      pop wasmInstance, ws0
  
      # Save stack pointer, if we tail call someone who changes the frame above's stack argument size.
-@@ -12342,10 +13353,16 @@ _wasm_ipint_call_return_location_wide32:
+@@ -12347,10 +13358,16 @@ _wasm_ipint_call_return_location_wide32:
      leap [sp, mintRetSrc], mintRetSrc
  
      # load (first_non_arg_addr - cfr) from the stack and make it absolute
@@ -21302,7 +21302,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
  end
      addp cfr, mintRetDst
  
-@@ -12365,7 +13382,7 @@ mintAlign(_r1)
+@@ -12370,7 +13387,7 @@ mintAlign(_r1)
      mintRetDispatch()
  
  mintAlign(_r2)
@@ -21311,7 +21311,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      subp StackValueSize, mintRetDst
      storeq wa2, [mintRetDst]
      mintRetDispatch()
-@@ -12374,7 +13391,7 @@ else
+@@ -12379,7 +13396,7 @@ else
  end
  
  mintAlign(_r3)
@@ -21320,7 +21320,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      subp StackValueSize, mintRetDst
      storeq wa3, [mintRetDst]
      mintRetDispatch()
-@@ -12383,7 +13400,7 @@ else
+@@ -12388,7 +13405,7 @@ else
  end
  
  mintAlign(_r4)
@@ -21329,7 +21329,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      subp StackValueSize, mintRetDst
      storeq wa4, [mintRetDst]
      mintRetDispatch()
-@@ -12392,7 +13409,7 @@ else
+@@ -12397,7 +13414,7 @@ else
  end
  
  mintAlign(_r5)
@@ -21338,7 +21338,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      subp StackValueSize, mintRetDst
      storeq wa5, [mintRetDst]
      mintRetDispatch()
-@@ -12401,7 +13418,7 @@ else
+@@ -12406,7 +13423,7 @@ else
  end
  
  mintAlign(_r6)
@@ -21347,7 +21347,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      subp StackValueSize, mintRetDst
      storeq wa6, [mintRetDst]
      mintRetDispatch()
-@@ -12410,7 +13427,7 @@ else
+@@ -12415,7 +13432,7 @@ else
  end
  
  mintAlign(_r7)
@@ -21356,7 +21356,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      subp StackValueSize, mintRetDst
      storeq wa7, [mintRetDst]
      mintRetDispatch()
-@@ -12477,6 +13494,58 @@ mintAlign(_result_stack_vector)
+@@ -12482,6 +13499,58 @@ mintAlign(_result_stack_vector)
      mintRetDispatch()
  
  mintAlign(_end)
@@ -21415,7 +21415,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
  
      # <first non-arg>   <- first_non_arg_addr
      # return result
-@@ -12494,10 +13563,19 @@ mintAlign(_end)
+@@ -12499,10 +13568,19 @@ mintAlign(_end)
  
  if ARM64 or ARM64E
      loadpairq [sc3], MC, wasmInstance
@@ -21435,7 +21435,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
  end
      move mintRetDst, sp
  
-@@ -12569,8 +13647,13 @@ end
+@@ -12574,8 +13652,13 @@ end
  if X86_64
      pop sc1, sc0
      storep sc0, ReturnPC[sc2]
@@ -21450,7 +21450,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
  end
  
      pop PC, MC
-@@ -12709,7 +13792,7 @@ uintAlign(_r5)
+@@ -12714,7 +13797,7 @@ uintAlign(_r5)
      uintDispatch()
  
  uintAlign(_r6)
@@ -21459,7 +21459,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      popQuad(wa6)
      uintDispatch()
  else
-@@ -12717,7 +13800,7 @@ else
+@@ -12722,7 +13805,7 @@ else
  end
  
  uintAlign(_r7)
@@ -21468,7 +21468,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      popQuad(wa7)
      uintDispatch()
  else
-@@ -12776,6 +13859,46 @@ uintAlign(_stack_vector)
+@@ -12781,6 +13864,46 @@ uintAlign(_stack_vector)
  uintAlign(_ret)
      jmp .ipint_exit
  
@@ -21515,7 +21515,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
  # MC = location in argumINT bytecode
  # csr0 = tmp
  # csr1 = dst
-@@ -12798,7 +13921,7 @@ argumINTAlign(_a1)
+@@ -12803,7 +13926,7 @@ argumINTAlign(_a1)
      argumINTDispatch()
  
  argumINTAlign(_a2)
@@ -21524,7 +21524,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      storeq wa2, [argumINTDst]
      subp LocalSize, argumINTDst
      argumINTDispatch()
-@@ -12808,7 +13931,7 @@ end
+@@ -12813,7 +13936,7 @@ end
  
  
  argumINTAlign(_a3)
@@ -21533,7 +21533,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      storeq wa3, [argumINTDst]
      subp LocalSize, argumINTDst
      argumINTDispatch()
-@@ -12817,7 +13940,7 @@ else
+@@ -12822,7 +13945,7 @@ else
  end
  
  argumINTAlign(_a4)
@@ -21542,7 +21542,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      storeq wa4, [argumINTDst]
      subp LocalSize, argumINTDst
      argumINTDispatch()
-@@ -12826,7 +13949,7 @@ else
+@@ -12831,7 +13954,7 @@ else
  end
  
  argumINTAlign(_a5)
@@ -21551,7 +21551,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      storeq wa5, [argumINTDst]
      subp LocalSize, argumINTDst
      argumINTDispatch()
-@@ -12835,7 +13958,7 @@ else
+@@ -12840,7 +13963,7 @@ else
  end
  
  argumINTAlign(_a6)
@@ -21560,7 +21560,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      storeq wa6, [argumINTDst]
      subp LocalSize, argumINTDst
      argumINTDispatch()
-@@ -12844,7 +13967,7 @@ else
+@@ -12849,7 +13972,7 @@ else
  end
  
  argumINTAlign(_a7)
@@ -21569,7 +21569,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
      storeq wa7, [argumINTDst]
      subp LocalSize, argumINTDst
      argumINTDispatch()
-@@ -12911,6 +14034,54 @@ argumINTAlign(_stack_vector)
+@@ -12916,6 +14039,54 @@ argumINTAlign(_stack_vector)
  argumINTAlign(_end)
      jmp .ipint_entry_end_local
  
@@ -21624,7 +21624,7 @@ index 0bf90982c49e..f2083e5a2c4b 100644
  if ARM64E
      global _wasmTailCallTrampoline
      _wasmTailCallTrampoline:
-@@ -12918,26 +14089,5 @@ if ARM64E
+@@ -12923,26 +14094,5 @@ if ARM64E
          jmp ws0, WasmEntryPtrTag
  end
  
@@ -25407,7 +25407,7 @@ index cdbaa89f4d19..792cfa33ccd9 100644
      m_jit.move(callerFramePointer, MacroAssembler::framePointerRegister);
  #else
 diff --git a/Source/JavaScriptCore/wasm/WasmBBQJIT64.cpp b/Source/JavaScriptCore/wasm/WasmBBQJIT64.cpp
-index 1458af4b1bb3..9e4a83a82930 100644
+index 37efb47b8d60..f0fc2c79fb04 100644
 --- a/Source/JavaScriptCore/wasm/WasmBBQJIT64.cpp
 +++ b/Source/JavaScriptCore/wasm/WasmBBQJIT64.cpp
 @@ -565,28 +565,28 @@ void BBQJIT::emitAtomicOpGeneric(ExtAtomicOpType op, Address address, GPRReg old
