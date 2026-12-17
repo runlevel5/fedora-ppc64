@@ -27,7 +27,7 @@ JetStream 2 than the plain clang release build.
  2 files changed, 17 insertions(+)
 
 diff --git a/Source/ThirdParty/skia/CMakeLists.txt b/Source/ThirdParty/skia/CMakeLists.txt
-index cdeef87a40af..65fd29be056b 100644
+index 98d1254f5f77..43f3be622df0 100644
 --- a/Source/ThirdParty/skia/CMakeLists.txt
 +++ b/Source/ThirdParty/skia/CMakeLists.txt
 @@ -177,6 +177,7 @@ add_library(Skia STATIC
@@ -60,10 +60,10 @@ index cdeef87a40af..65fd29be056b 100644
      -ffp-contract=off
      -fstrict-aliasing
 diff --git a/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp b/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
-index b77a76a4c57b..8cac705f5e9c 100644
+index 4c660c61c781..9d6b1587c914 100644
 --- a/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
 +++ b/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
-@@ -990,6 +990,15 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
+@@ -991,6 +991,15 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
      }
  #endif
  
