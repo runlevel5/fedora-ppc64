@@ -11,12 +11,8 @@
 #            cargo configuration that selects it (config.toml, where
 #            @VENDOR@ stands for the directory)
 #   Source4  an npm cache holding what the build scripts `npm ci`
-#   Source5  the output of the code generators that need bun's bundler,
-#            for linux-ppc64le (see ppc64-002-build-prebuilt-codegen.patch)
 #
-# Needs network access. Source5 needs a bun that runs on this machine: $BUN,
-# or `bun` in PATH, or (x86_64 and aarch64) the official release, which is
-# downloaded and checked against the release's SHASUMS256.txt.
+# Needs network access.
 set -euo pipefail
 
 spec=$(readlink -f "$1")
@@ -31,10 +27,9 @@ webkit_tar=$specdir/$(src 1)
 cache_tar=$specdir/$(src 2)
 cargo_tar=$specdir/$(src 3)
 npm_tar=$specdir/$(src 4)
-codegen_tar=$specdir/$(src 5)
 
 missing=0
-for f in "$webkit_tar" "$cache_tar" "$cargo_tar" "$npm_tar" "$codegen_tar"; do
+for f in "$webkit_tar" "$cache_tar" "$cargo_tar" "$npm_tar"; do
     [ -f "$f" ] || missing=1
 done
 [ $missing = 0 ] && exit 0
@@ -98,6 +93,7 @@ const cfg: any = {
   linux: true, unix: true, ppc64: true, x64: false, arm64: false,
   darwin: false, windows: false, freebsd: false,
   release: true, debug: false, asan: false, lto: false, tinycc: false,
+  hardened: false, hardenedMalloc: false, assertions: false, exeSuffix: "",
   webkit: "local", nodejsVersion: NODEJS_VERSION, host: { os: "linux", arch: "ppc64le" },
 };
 const fetchCli = join(import.meta.dirname, "fetch-cli.ts");
@@ -111,9 +107,9 @@ for (const dep of allDeps) {
   const source = dep.source(cfg);
   if (source.kind === "github-archive") {
     const patches = dep.patches === undefined ? [] : typeof dep.patches === "function" ? dep.patches(cfg) : dep.patches;
-    run(["dep", dep.name, source.repo, source.commit, join(scratch, dep.name), join(cacheDir, "tarballs"), ...patches.map(p => resolve(repoRoot, p))]);
+    run(["dep", dep.name, source.repo, source.commit, source.sha256, join(scratch, dep.name), join(cacheDir, "tarballs"), ...patches.map(p => resolve(repoRoot, p))]);
   } else if (source.kind === "prebuilt") {
-    run(["prebuilt", dep.name, source.url, source.destDir, source.identity, ...(source.rmAfterExtract ?? [])]);
+    run(["prebuilt", dep.name, source.url, source.destDir, source.identity, source.sha256 ?? "-", ...(source.rmAfterExtract ?? [])]);
   }
 }
 EOF
@@ -157,30 +153,4 @@ if [ ! -f "$npm_tar" ]; then
     done
     rm -rf "$work/$name/_logs"
     pack "$npm_tar" "$work" "$name"
-fi
-
-# Source5: the code generators that need bun's bundler.
-if [ ! -f "$codegen_tar" ]; then
-    name=$(basename "$codegen_tar" .tar.xz)
-    bun=${BUN:-$(command -v bun || true)}
-    if [ -z "$bun" ]; then
-        case $(uname -m) in
-            x86_64) asset=bun-linux-x64-baseline ;;
-            aarch64) asset=bun-linux-aarch64 ;;
-            *) echo "sources.sh: set BUN to a bun $version that runs on $(uname -m)" >&2; exit 1 ;;
-        esac
-        url=https://github.com/oven-sh/bun/releases/download/bun-v$version
-        curl -sSLf -o "$work/$asset.zip" "$url/$asset.zip"
-        curl -sSLf -o "$work/SHASUMS256.txt" "$url/SHASUMS256.txt"
-        (cd "$work" && grep " $asset.zip\$" SHASUMS256.txt | sha256sum -c --quiet -)
-        unzip -q -d "$work" "$work/$asset.zip"
-        bun=$work/$asset/bun
-    fi
-    (cd "$work/bun" && GIT_SHA=$(macro bun_commit) "$bun" scripts/build.ts --profile=release --mode=codegen \
-        --os=linux --arch=ppc64le --abi=gnu --canary=off)
-    mkdir -p "$work/$name/release-codegen" "$work/$name/source/src/runtime/bake"
-    cp -a "$work/bun/build/release-codegen/codegen" "$work/bun/build/release-codegen/js" "$work/$name/release-codegen/"
-    cp -a "$work/bun/build/types" "$work/$name/"
-    cp -a "$work/bun/src/runtime/bake/generated.ts" "$work/$name/source/src/runtime/bake/"
-    pack "$codegen_tar" "$work" "$name"
 fi
