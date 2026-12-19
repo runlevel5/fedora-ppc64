@@ -1,0 +1,277 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 19 Dec 2026 12:20:57 +1100
+Subject: [PATCH] bindings: support powerpc64le in the C++ bindings and node:os
+
+- process.arch, process.config and os.arch() are `ppc64`, as in Node;
+  os.machine() is `ppc64le` and os.endianness() is `LE`.
+- bun_cpu_features() reads AT_HWCAP and AT_HWCAP2.
+- The glibc symbol-version shim starts at GLIBC_2.17, where powerpc64le
+  begins, like aarch64.
+- V8's exit frames have a constant pool slot on PPC64
+  (Internals::kFrameCPSlotCount), so every slot after the frame type in
+  FunctionCallbackInfo and PropertyCallbackInfo is one further along
+  there. The layout is still checked against the V8 headers.
+---
+ src/js/node/os.ts                             |  6 ++--
+ src/jsc/bindings/BunProcess.cpp               |  6 ++++
+ src/jsc/bindings/CPUFeatures.cpp              | 36 +++++++++++++++++++
+ .../bindings/v8/V8FunctionCallbackInfo.cpp    |  2 +-
+ src/jsc/bindings/v8/V8FunctionCallbackInfo.h  | 23 +++++++-----
+ .../bindings/v8/V8PropertyCallbackInfo.cpp    |  2 +-
+ src/jsc/bindings/v8/V8PropertyCallbackInfo.h  | 25 ++++++++-----
+ .../bindings/workaround-missing-symbols.cpp   |  7 ++--
+ 8 files changed, 83 insertions(+), 24 deletions(-)
+
+diff --git a/src/js/node/os.ts b/src/js/node/os.ts
+index 39ca250ef..a676df803 100644
+--- a/src/js/node/os.ts
++++ b/src/js/node/os.ts
+@@ -97,7 +97,7 @@ function bound(binding) {
+     },
+     cpus: lazyCpus(binding),
+     endianness: function () {
+-      return process.arch === "arm64" || process.arch === "x64" //
++      return process.arch === "arm64" || process.arch === "x64" || process.arch === "ppc64" // ppc64 here is ppc64le
+         ? "LE"
+         : $bundleError("TODO: endianness");
+     },
+@@ -159,7 +159,9 @@ function bound(binding) {
+           ? process.platform === "freebsd"
+             ? "amd64"
+             : "x86_64"
+-          : $bundleError("TODO: machine");
++          : process.arch === "ppc64"
++            ? "ppc64le"
++            : $bundleError("TODO: machine");
+     },
+     devNull: process.platform === "win32" ? "\\\\.\\nul" : "/dev/null",
+     get EOL() {
+diff --git a/src/jsc/bindings/BunProcess.cpp b/src/jsc/bindings/BunProcess.cpp
+index fa0e96e81..45df9819e 100644
+--- a/src/jsc/bindings/BunProcess.cpp
++++ b/src/jsc/bindings/BunProcess.cpp
+@@ -205,6 +205,9 @@ static JSValue constructArch(VM& vm, JSObject* processObject)
+     return JSC::jsString(vm, makeAtomString("x64"_s));
+ #elif CPU(ARM64)
+     return JSC::jsString(vm, makeAtomString("arm64"_s));
++#elif CPU(PPC64) && CPU(LITTLE_ENDIAN)
++    // What Node calls ppc64le.
++    return JSC::jsString(vm, makeAtomString("ppc64"_s));
+ #else
+ #error "Unknown architecture"
+ #endif
+@@ -2987,6 +2990,9 @@ __attribute__((minsize)) static JSValue constructProcessConfigObject(VM& vm, JSO
+ #elif CPU(ARM64)
+     putDirectNamed(vm, variables, "host_arch"_s, JSC::jsString(vm, String("arm64"_s)));
+     putDirectNamed(vm, variables, "target_arch"_s, JSC::jsString(vm, String("arm64"_s)));
++#elif CPU(PPC64) && CPU(LITTLE_ENDIAN)
++    putDirectNamed(vm, variables, "host_arch"_s, JSC::jsString(vm, String("ppc64"_s)));
++    putDirectNamed(vm, variables, "target_arch"_s, JSC::jsString(vm, String("ppc64"_s)));
+ #else
+ #error "Unsupported architecture"
+ #endif
+diff --git a/src/jsc/bindings/CPUFeatures.cpp b/src/jsc/bindings/CPUFeatures.cpp
+index 06355dcb7..42f330d44 100644
+--- a/src/jsc/bindings/CPUFeatures.cpp
++++ b/src/jsc/bindings/CPUFeatures.cpp
+@@ -129,12 +129,48 @@ static uint8_t aarch64_cpu_features()
+ 
+ #endif
+ 
++#if CPU(PPC64) && OS(LINUX)
++
++#include <sys/auxv.h>
++
++// The bit positions of Flags in src/crash_handler/CPUFeatures.rs.
++enum class PPC64CPUFeature : uint8_t {
++    altivec = 1,
++    vsx = 2,
++    arch_2_07 = 3,
++    arch_3_00 = 4,
++    arch_3_1 = 5,
++};
++
++static uint8_t ppc64_cpu_features()
++{
++    uint8_t features = 0;
++    // The AT_HWCAP and AT_HWCAP2 bits of arch/powerpc/include/uapi/asm/cputable.h.
++    unsigned long hwcap = getauxval(AT_HWCAP);
++    unsigned long hwcap2 = getauxval(AT_HWCAP2);
++    if (hwcap & 0x10000000) // PPC_FEATURE_HAS_ALTIVEC
++        features |= 1 << static_cast<uint8_t>(PPC64CPUFeature::altivec);
++    if (hwcap & 0x00000080) // PPC_FEATURE_HAS_VSX
++        features |= 1 << static_cast<uint8_t>(PPC64CPUFeature::vsx);
++    if (hwcap2 & 0x80000000) // PPC_FEATURE2_ARCH_2_07
++        features |= 1 << static_cast<uint8_t>(PPC64CPUFeature::arch_2_07);
++    if (hwcap2 & 0x00800000) // PPC_FEATURE2_ARCH_3_00
++        features |= 1 << static_cast<uint8_t>(PPC64CPUFeature::arch_3_00);
++    if (hwcap2 & 0x00040000) // PPC_FEATURE2_ARCH_3_1
++        features |= 1 << static_cast<uint8_t>(PPC64CPUFeature::arch_3_1);
++    return features;
++}
++
++#endif
++
+ extern "C" uint8_t bun_cpu_features()
+ {
+ #if CPU(X86_64)
+     return x86_cpu_features();
+ #elif CPU(ARM64)
+     return aarch64_cpu_features();
++#elif CPU(PPC64) && OS(LINUX)
++    return ppc64_cpu_features();
+ #else
+ #error "Unknown architecture"
+ #endif
+diff --git a/src/jsc/bindings/v8/V8FunctionCallbackInfo.cpp b/src/jsc/bindings/v8/V8FunctionCallbackInfo.cpp
+index 59228019f..20c7ff5b8 100644
+--- a/src/jsc/bindings/v8/V8FunctionCallbackInfo.cpp
++++ b/src/jsc/bindings/v8/V8FunctionCallbackInfo.cpp
+@@ -24,7 +24,7 @@ CHECK_FRAME_INDEX(kFirstJSArgumentIndex)
+ 
+ // Our enum folds kFrameConstantPoolIndex into kFrameFPIndex, which is only
+ // valid when no constant pool slot is present (true everywhere but PPC64)
+-static_assert(real_v8::internal::Internals::kFrameCPSlotCount == 0,
++static_assert(real_v8::internal::Internals::kFrameCPSlotCount == v8::FunctionCallbackInfo<v8::Value>::kFrameCPSlotCount,
+     "Bun's v8::FunctionCallbackInfo assumes no constant pool slot in the exit frame");
+ 
+ static_assert(v8::FunctionCallbackInfo<v8::Value>::kFrameTypeApiCallExit
+diff --git a/src/jsc/bindings/v8/V8FunctionCallbackInfo.h b/src/jsc/bindings/v8/V8FunctionCallbackInfo.h
+index 951d6f7b4..992ddee9c 100644
+--- a/src/jsc/bindings/v8/V8FunctionCallbackInfo.h
++++ b/src/jsc/bindings/v8/V8FunctionCallbackInfo.h
+@@ -24,6 +24,13 @@ public:
+     // V8FunctionCallbackInfo.cpp). kFrameConstantPoolIndex is folded into
+     // kFrameFPIndex because Internals::kFrameCPSlotCount == 0 on every
+     // architecture Bun supports (it is only 1 on PPC64).
++    // V8 keeps a constant pool slot in its exit frames on PPC64 (Internals::kFrameCPSlotCount),
++    // between the frame type and the saved FP, so every later slot is one further along there.
++#if defined(__powerpc64__)
++    static constexpr int kFrameCPSlotCount = 1;
++#else
++    static constexpr int kFrameCPSlotCount = 0;
++#endif
+     enum {
+         // Optional frame arguments block (only for API_CONSTRUCT_EXIT frames).
+         kNewTargetIndex = -1,
+@@ -32,18 +39,18 @@ public:
+         kArgcIndex = 0, // raw integer, not a Smi
+         kFrameSPIndex = 1,
+         kFrameTypeIndex = 2, // Smi-encoded frame type
+-        kFrameFPIndex = 3,
+-        kFramePCIndex = 4,
++        kFrameFPIndex = 3 + kFrameCPSlotCount,
++        kFramePCIndex = 4 + kFrameCPSlotCount,
+ 
+         // API arguments block.
+-        kIsolateIndex = 5, // raw Isolate*
+-        kReturnValueIndex = 6,
+-        kContextIndex = 7, // raw context pointer
+-        kTargetIndex = 8,
++        kIsolateIndex = 5 + kFrameCPSlotCount, // raw Isolate*
++        kReturnValueIndex = 6 + kFrameCPSlotCount,
++        kContextIndex = 7 + kFrameCPSlotCount, // raw context pointer
++        kTargetIndex = 8 + kFrameCPSlotCount,
+ 
+         // JS arguments block.
+-        kReceiverIndex = 9,
+-        kFirstJSArgumentIndex = 10,
++        kReceiverIndex = 9 + kFrameCPSlotCount,
++        kFirstJSArgumentIndex = 10 + kFrameCPSlotCount,
+     };
+ 
+     // v8::internal::Internals::kFrameTypeApi{Call,Construct}Exit. Stored
+diff --git a/src/jsc/bindings/v8/V8PropertyCallbackInfo.cpp b/src/jsc/bindings/v8/V8PropertyCallbackInfo.cpp
+index 27bfae3cf..804b8f1c3 100644
+--- a/src/jsc/bindings/v8/V8PropertyCallbackInfo.cpp
++++ b/src/jsc/bindings/v8/V8PropertyCallbackInfo.cpp
+@@ -20,7 +20,7 @@ CHECK_PROPERTY_FRAME_INDEX(kShouldThrowOnErrorIndex)
+ CHECK_PROPERTY_FRAME_INDEX(kValueIndex)
+ CHECK_PROPERTY_FRAME_INDEX(kFullArgsLength)
+ 
+-static_assert(real_v8::internal::Internals::kFrameCPSlotCount == 0,
++static_assert(real_v8::internal::Internals::kFrameCPSlotCount == v8::PropertyCallbackInfo<v8::Value>::kFrameCPSlotCount,
+     "Bun's v8::PropertyCallbackInfo assumes no constant pool slot in the exit frame");
+ 
+ static_assert(v8::PropertyCallbackInfo<v8::Value>::kFrameTypeApiNamedAccessorExit
+diff --git a/src/jsc/bindings/v8/V8PropertyCallbackInfo.h b/src/jsc/bindings/v8/V8PropertyCallbackInfo.h
+index fd57b6d17..275fb035d 100644
+--- a/src/jsc/bindings/v8/V8PropertyCallbackInfo.h
++++ b/src/jsc/bindings/v8/V8PropertyCallbackInfo.h
+@@ -22,6 +22,13 @@ public:
+     // Slot indices relative to `args_`. kFrameConstantPoolIndex is folded into
+     // kFrameFPIndex because Internals::kFrameCPSlotCount == 0 on every
+     // architecture Bun supports (it is only 1 on PPC64).
++    // V8 keeps a constant pool slot in its exit frames on PPC64 (Internals::kFrameCPSlotCount),
++    // between the frame type and the saved FP, so every later slot is one further along there.
++#if defined(__powerpc64__)
++    static constexpr int kFrameCPSlotCount = 1;
++#else
++    static constexpr int kFrameCPSlotCount = 0;
++#endif
+     enum {
+         // Frame arguments block.
+         kPropertyKeyIndex = 0,
+@@ -29,20 +36,20 @@ public:
+         // Regular ExitFrame structure.
+         kFrameSPIndex = 1,
+         kFrameTypeIndex = 2, // Smi-encoded frame type
+-        kFrameFPIndex = 3,
+-        kFramePCIndex = 4,
++        kFrameFPIndex = 3 + kFrameCPSlotCount,
++        kFramePCIndex = 4 + kFrameCPSlotCount,
+ 
+         // Other arguments block (kFirstApiArgumentIndex).
+-        kIsolateIndex = 5, // raw Isolate*
+-        kReturnValueIndex = 6,
+-        kCallbackInfoIndex = 7, // tagged pointer to AccessorInfo-like {map, data}
+-        kHolderIndex = 8,
++        kIsolateIndex = 5 + kFrameCPSlotCount, // raw Isolate*
++        kReturnValueIndex = 6 + kFrameCPSlotCount,
++        kCallbackInfoIndex = 7 + kFrameCPSlotCount, // tagged pointer to AccessorInfo-like {map, data}
++        kHolderIndex = 8 + kFrameCPSlotCount,
+ 
+         // Optional part, used only by setter/definer/deleter callbacks.
+-        kShouldThrowOnErrorIndex = 9,
+-        kValueIndex = 10,
++        kShouldThrowOnErrorIndex = 9 + kFrameCPSlotCount,
++        kValueIndex = 10 + kFrameCPSlotCount,
+ 
+-        kFullArgsLength = 11,
++        kFullArgsLength = 11 + kFrameCPSlotCount,
+     };
+ 
+     // v8::internal::Internals::kFrameTypeApiNamedAccessorExit. Stored Smi-encoded
+diff --git a/src/jsc/bindings/workaround-missing-symbols.cpp b/src/jsc/bindings/workaround-missing-symbols.cpp
+index 0ee12bafd..81ad533e3 100644
+--- a/src/jsc/bindings/workaround-missing-symbols.cpp
++++ b/src/jsc/bindings/workaround-missing-symbols.cpp
+@@ -87,7 +87,7 @@ std::atomic<int> wtfStringCopyCount;
+ #ifndef _STAT_VER
+ #if defined(__aarch64__)
+ #define _STAT_VER 0
+-#elif defined(__x86_64__)
++#elif defined(__x86_64__) || defined(__powerpc64__)
+ #define _STAT_VER 1
+ #else
+ #define _STAT_VER 3
+@@ -97,7 +97,8 @@ std::atomic<int> wtfStringCopyCount;
+ #if defined(__x86_64__)
+ #define BUN_GLIBC_BASE "GLIBC_2.2.5"
+ #define BUN_GLIBC_2_4 "GLIBC_2.4"
+-#elif defined(__aarch64__)
++#elif defined(__aarch64__) || (defined(__powerpc64__) && defined(__LITTLE_ENDIAN__))
++// powerpc64le (ELFv2) also starts at glibc 2.17.
+ #define BUN_GLIBC_BASE "GLIBC_2.17"
+ #define BUN_GLIBC_2_4 "GLIBC_2.17"
+ #endif
+@@ -114,7 +115,7 @@ BUN_SYMVER(logf, BUN_GLIBC_BASE);
+ BUN_SYMVER(pow, BUN_GLIBC_BASE);
+ BUN_SYMVER(powf, BUN_GLIBC_BASE);
+ 
+-#if defined(__x86_64__) || defined(__aarch64__)
++#if defined(__x86_64__) || defined(__aarch64__) || (defined(__powerpc64__) && defined(__LITTLE_ENDIAN__))
+ #define BUN_WRAP_GLIBC_SYMBOL(symbol) __wrap_##symbol
+ #else
+ #define BUN_WRAP_GLIBC_SYMBOL(symbol) symbol
