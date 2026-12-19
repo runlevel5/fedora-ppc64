@@ -1,0 +1,749 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 19 Dec 2026 12:20:57 +1100
+Subject: [PATCH] runtime: support powerpc64le in the Rust code
+
+- `Architecture::Ppc64`, with the names `ppc64`, `ppc64le` and
+  `powerpc64le`; npm's `cpu: ppc64` matches the host.
+- raw_syscall6() goes through syscall(3): `sc` reports failure in cr0.SO
+  with a positive errno, and inline assembly for PowerPC is not stable.
+- CPU features for crash reports (AltiVec, VSX, ISA 2.07, 3.0, 3.1), and
+  a platform letter for the trace string.
+- The TinyCC externs are stubs, as on Android and FreeBSD.
+- The Windows TEB/PEB readers, which every target type-checks, have a
+  fallback arm.
+
+The frame-pointer walk of bun's own crash handler still uses the generic
+fallback on this architecture, so its native backtraces are short.
+---
+ src/bun_core/Global.rs              |  2 ++
+ src/bun_core/env.rs                 |  9 +++++++++
+ src/crash_handler/CPUFeatures.rs    | 26 +++++++++++++++++++++++++-
+ src/crash_handler/lib.rs            | 12 ++++++++++++
+ src/highway/brotli_decoder.rs       | 16 ++++++++--------
+ src/highway/checksums.rs            |  5 +++--
+ src/highway/unzstd/checksum.rs      |  4 ++--
+ src/highway/unzstd/literals.rs      | 20 ++++++++++----------
+ src/highway/unzstd/mod.rs           |  2 +-
+ src/highway/unzstd/sequences/mod.rs | 28 ++++++++++++++--------------
+ src/install_types/resolver_hooks.rs |  2 ++
+ src/malloc/os/unix.rs               | 21 +++++++++++++++++++++
+ src/options_types/compile_target.rs |  1 +
+ src/platform/linux.rs               | 15 ++++++++++++++-
+ src/runtime/cli/upgrade_command.rs  |  2 ++
+ src/runtime/server/server_body.rs   |  1 +
+ src/sys/linux_syscall.rs            |  9 +++++----
+ src/tcc_sys/tcc.rs                  |  7 ++++---
+ src/windows_sys/externs.rs          |  4 ++++
+ 19 files changed, 140 insertions(+), 46 deletions(-)
+
+diff --git a/src/bun_core/Global.rs b/src/bun_core/Global.rs
+index d4da7b5fe4..f39a2d30d8 100644
+--- a/src/bun_core/Global.rs
++++ b/src/bun_core/Global.rs
+@@ -562,6 +562,8 @@ pub const arch_name: &str = if cfg!(target_arch = "x86_64") {
+     "x86"
+ } else if cfg!(target_arch = "aarch64") {
+     "arm64"
++} else if cfg!(target_arch = "powerpc64") {
++    "ppc64"
+ } else {
+     "unknown"
+ };
+diff --git a/src/bun_core/env.rs b/src/bun_core/env.rs
+index 77e91095a8..39cd3a8cc6 100644
+--- a/src/bun_core/env.rs
++++ b/src/bun_core/env.rs
+@@ -43,6 +43,7 @@ const IS_FREEBSD: bool = cfg!(target_os = "freebsd");
+ pub const IS_KQUEUE: bool = IS_MAC || IS_FREEBSD;
+ const IS_AARCH64: bool = cfg!(target_arch = "aarch64");
+ const IS_X64: bool = cfg!(target_arch = "x86_64");
++const IS_PPC64LE: bool = cfg!(all(target_arch = "powerpc64", target_endian = "little"));
+ pub const IS_MUSL: bool = cfg!(target_env = "musl");
+ pub const IS_ANDROID: bool = cfg!(target_os = "android");
+ pub const ALLOW_ASSERT: bool = IS_DEBUG || IS_TEST || build_options::RELEASE_SAFE;
+@@ -169,6 +170,8 @@ pub enum Architecture {
+     X64,
+     Arm64,
+     Wasm,
++    /// powerpc64le (ELFv2). Node calls it "ppc64".
++    Ppc64,
+ }
+ 
+ impl Architecture {
+@@ -178,6 +181,7 @@ impl Architecture {
+             Self::X64 => "x64",
+             Self::Arm64 => "aarch64",
+             Self::Wasm => "wasm",
++            Self::Ppc64 => "ppc64le",
+         }
+     }
+ }
+@@ -190,6 +194,9 @@ crate::comptime_string_map! {
+         b"aarch64" => Architecture::Arm64,
+         b"arm64" => Architecture::Arm64,
+         b"wasm" => Architecture::Wasm,
++        b"ppc64" => Architecture::Ppc64,
++        b"ppc64le" => Architecture::Ppc64,
++        b"powerpc64le" => Architecture::Ppc64,
+     };
+ }
+ 
+@@ -199,6 +206,8 @@ pub const ARCH: Architecture = if IS_WASM {
+     Architecture::X64
+ } else if IS_AARCH64 {
+     Architecture::Arm64
++} else if IS_PPC64LE {
++    Architecture::Ppc64
+ } else {
+     panic!("Please add your architecture to the Architecture enum")
+ };
+diff --git a/src/crash_handler/CPUFeatures.rs b/src/crash_handler/CPUFeatures.rs
+index 5736ea9043..81d7f93c36 100644
+--- a/src/crash_handler/CPUFeatures.rs
++++ b/src/crash_handler/CPUFeatures.rs
+@@ -44,7 +44,22 @@ bitflags::bitflags! {
+     }
+ }
+ 
+-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++#[cfg(target_arch = "powerpc64")]
++bitflags::bitflags! {
++    #[repr(transparent)]
++    #[derive(Copy, Clone)]
++    pub struct Flags: u8 {
++        const NONE    = 1 << 0;
++        const ALTIVEC = 1 << 1;
++        const VSX     = 1 << 2;
++        const ARCH207 = 1 << 3;
++        const ARCH300 = 1 << 4;
++        const ARCH31  = 1 << 5;
++        // bits 6..=7 = padding
++    }
++}
++
++#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "powerpc64")))]
+ compile_error!("CPUFeatures: unsupported target architecture");
+ 
+ // Per-arch const table of flag names, skipping "none" and padding bits.
+@@ -67,6 +82,15 @@ const NAMED_FLAGS: &[(&str, Flags)] = &[
+     ("sve", Flags::SVE),
+ ];
+ 
++#[cfg(target_arch = "powerpc64")]
++const NAMED_FLAGS: &[(&str, Flags)] = &[
++    ("altivec", Flags::ALTIVEC),
++    ("vsx", Flags::VSX),
++    ("arch_2_07", Flags::ARCH207),
++    ("arch_3_00", Flags::ARCH300),
++    ("arch_3_1", Flags::ARCH31),
++];
++
+ impl fmt::Display for CPUFeatures {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         let mut is_first = true;
+diff --git a/src/crash_handler/lib.rs b/src/crash_handler/lib.rs
+index 96edf31ea3..678c72125d 100644
+--- a/src/crash_handler/lib.rs
++++ b/src/crash_handler/lib.rs
+@@ -1490,6 +1490,8 @@ mod draft {
+         } else {
+             "arm64"
+         }
++    } else if cfg!(target_arch = "powerpc64") {
++        "ppc64le"
+     } else {
+         "x64"
+     };
+@@ -1560,6 +1562,11 @@ mod draft {
+             {
+                 (mc.pc as usize, mc.regs[29] as usize, mc.sp as usize)
+             }
++            // gp_regs[32] is the NIP; JavaScriptCore keeps its frame pointer in r31, and r1 is the stack pointer.
++            #[cfg(all(target_os = "linux", target_arch = "powerpc64"))]
++            {
++                (mc.gp_regs[32] as usize, mc.gp_regs[31] as usize, mc.gp_regs[1] as usize)
++            }
+             #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+             {
+                 let ss = &mc.__ss;
+@@ -2538,6 +2545,11 @@ mod draft {
+             {
+                 b'L'
+             }
++            // Not a platform bun.report decodes: the letter only keeps the trace string well-formed.
++            #[cfg(all(target_os = "linux", target_arch = "powerpc64"))]
++            {
++                b'p'
++            }
+             #[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+             {
+                 b'u'
+diff --git a/src/highway/brotli_decoder.rs b/src/highway/brotli_decoder.rs
+index a4506b8506..915b2ee208 100644
+--- a/src/highway/brotli_decoder.rs
++++ b/src/highway/brotli_decoder.rs
+@@ -19,7 +19,7 @@ const MIN_ROOM: usize = 6;
+ pub fn extend_unzeroed(bytes: &mut Vec<u8>, len: usize) {
+     let len = len.clamp(bytes.len(), bytes.capacity());
+     cfg_select! {
+-        miri => bytes.resize(len, 0),
++        any(miri, bun_no_asm) => bytes.resize(len, 0),
+         // SAFETY: within the capacity, which the assembly stands for writing to.
+         _ => unsafe {
+             core::arch::asm!("/* {} */", in(reg) bytes.as_mut_ptr(), options(nostack, preserves_flags));
+@@ -62,7 +62,7 @@ impl Frame {
+         let (pointer, code);
+         cfg_select! {
+             // SAFETY: only reads registers.
+-            all(target_arch = "x86_64", not(miri)) => unsafe {
++            all(target_arch = "x86_64", not(any(miri, bun_no_asm))) => unsafe {
+                 core::arch::asm!(
+                     "mov {}, rbp", "lea {}, [rip]", out(reg) pointer, out(reg) code,
+                     options(nomem, nostack, preserves_flags),
+@@ -625,7 +625,7 @@ impl SymbolLists {
+     /// There is a word of input. No sum is full: until then, `next` is in the alphabet and each list has room for a short run.
+     #[inline(always)]
+     unsafe fn read_short_runs(&mut self, input: &mut Input<'_>) -> (usize, u32) {
+-        #[cfg(all(target_arch = "x86_64", not(miri)))]
++        #[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
+         if Machine::is_available() {
+             let last = input.bytes.len() - WORD;
+             let start = input.bytes.as_ptr();
+@@ -901,7 +901,7 @@ impl<'a> Machine<'a> {
+     #[inline(always)]
+     pub fn is_available() -> bool {
+         cfg_select! {
+-            miri => false,
++            any(miri, bun_no_asm) => false,
+             target_arch = "x86_64" => {
+                 is_x86_feature_detected!("avx2")
+                     && is_x86_feature_detected!("bmi1")
+@@ -1187,7 +1187,7 @@ const HANDLERS: [u16; 14] = {
+     starts
+ };
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, bun_no_asm)))]
+ macro_rules! enter {
+     ($asm:ident, $file:literal, $own_macros:literal, $bias:expr, [$($field:ident)*], $($operands:tt)*) => {
+         core::arch::$asm!(
+@@ -1218,7 +1218,7 @@ macro_rules! enter {
+ }
+ 
+ /// Naked to tell Windows how to unwind without `rbp`. In this ABI, no vector register is kept.
+-#[cfg(all(target_arch = "x86_64", not(miri)))]
++#[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
+ #[unsafe(naked)]
+ #[allow(improper_ctypes_definitions)]
+ #[rustc_align(64)]
+@@ -1242,7 +1242,7 @@ unsafe extern "sysv64" fn enter(machine: &mut Machine<'_>) -> u32 {
+ }
+ 
+ /// Not inlined, and so its labels exist once.
+-#[cfg(all(target_arch = "aarch64", not(miri)))]
++#[cfg(all(target_arch = "aarch64", not(any(miri, bun_no_asm))))]
+ #[allow(named_asm_labels)]
+ #[inline(never)]
+ #[rustc_align(64)]
+@@ -1278,7 +1278,7 @@ unsafe fn enter(machine: &mut Machine<'_>) -> u32 {
+     exit
+ }
+ 
+-#[cfg(miri)]
++#[cfg(any(miri, bun_no_asm))]
+ unsafe fn enter(_: &mut Machine<'_>) -> u32 {
+     1
+ }
+diff --git a/src/highway/checksums.rs b/src/highway/checksums.rs
+index 3ca464780b..10964bd543 100644
+--- a/src/highway/checksums.rs
++++ b/src/highway/checksums.rs
+@@ -110,7 +110,7 @@ fn crc32_without_kernel(state: u32, bytes: &[u8]) -> u32 {
+ /// From what the kernel returned.
+ #[inline(always)]
+ fn finish_crc32(state: u64, crc: u32, bytes: &[u8]) -> u32 {
+-    if cfg!(target_arch = "x86_64") && state > u64::from(u32::MAX) {
++    if cfg!(any(target_arch = "x86_64", target_arch = "powerpc64")) && state > u64::from(u32::MAX) {
+         return !crc32_without_kernel(!crc, bytes);
+     }
+     !(state as u32)
+@@ -119,7 +119,8 @@ fn finish_crc32(state: u64, crc: u32, bytes: &[u8]) -> u32 {
+ /// It needs 4 bytes on x64, and is slower than a table for as many.
+ #[inline(always)]
+ fn is_too_short_for_crc32_kernel(bytes: &[u8]) -> bool {
+-    cfg!(miri) || (cfg!(target_arch = "x86_64") && bytes.len() <= 4)
++    // PPC64 takes the kernel of x64 (no CRC instruction), which needs 4 bytes too.
++    cfg!(miri) || (cfg!(any(target_arch = "x86_64", target_arch = "powerpc64")) && bytes.len() <= 4)
+ }
+ 
+ /// Continues the CRC-32 of gzip and PNG, which is 0 for no bytes.
+diff --git a/src/highway/unzstd/checksum.rs b/src/highway/unzstd/checksum.rs
+index 1a2ca62350..d0edfad1be 100644
+--- a/src/highway/unzstd/checksum.rs
++++ b/src/highway/unzstd/checksum.rs
+@@ -7,7 +7,7 @@ pub fn consume_stripes<'a>(
+     factors: [u64; 2],
+     stripes: &'a [[u8; 32]],
+ ) -> &'a [[u8; 32]] {
+-    #[cfg(all(target_arch = "x86_64", not(miri)))]
++    #[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
+     if stripes.len() >= 16 && is_x86_feature_detected!("avx2") {
+         let fours = stripes.as_chunks().0;
+         // SAFETY: see above.
+@@ -19,7 +19,7 @@ pub fn consume_stripes<'a>(
+ }
+ 
+ /// For all but the last of `fours`. SAFETY: they are two or more.
+-#[cfg(all(target_arch = "x86_64", not(miri)))]
++#[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
+ #[target_feature(enable = "avx2")]
+ unsafe fn with_avx2([a, b, c, d]: &mut [u64; 4], factors: [u64; 2], fours: &[[[u8; 32]; 4]]) {
+     macro_rules! multiply {
+diff --git a/src/highway/unzstd/literals.rs b/src/highway/unzstd/literals.rs
+index 1f3db37b67..3db2859895 100644
+--- a/src/highway/unzstd/literals.rs
++++ b/src/highway/unzstd/literals.rs
+@@ -52,12 +52,12 @@ pub struct HuffmanTable {
+ 
+ const _: () = assert!(core::mem::offset_of!(HuffmanTable, fillers) % 16 == 0);
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, bun_no_asm)))]
+ #[repr(C, align(64))]
+ struct Kept([[u8; 16]; 256 + 1]);
+ 
+ /// By which pairs have a filler: where the other bytes are. At last, what each pair adds to the index and the count.
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, bun_no_asm)))]
+ static KEPT: Kept = {
+     let (mut kept, mut mask) = ([[0; _]; _], 0);
+     while mask < 256 {
+@@ -84,7 +84,7 @@ unsafe fn load(src: &[u8], head: u64, lowest: isize) -> u64 {
+     u64::from_le_bytes(unsafe { *src.as_ptr().offset(lowest >> 3).cast() }) << (!lowest & 7) | 1
+ }
+ 
+-#[cfg(all(target_arch = "x86_64", not(miri)))]
++#[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
+ fn has_bmi2() -> bool {
+     is_x86_feature_detected!("bmi1") && is_x86_feature_detected!("bmi2")
+ }
+@@ -92,12 +92,12 @@ fn has_bmi2() -> bool {
+ /// Whether lookups are so cheap that more lanes pay.
+ fn can_split() -> bool {
+     cfg_select! {
+-        all(target_arch = "x86_64", not(miri)) => has_bmi2(),
++        all(target_arch = "x86_64", not(any(miri, bun_no_asm))) => has_bmi2(),
+         _ => true,
+     }
+ }
+ 
+-#[cfg(all(target_arch = "x86_64", not(miri)))]
++#[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
+ macro_rules! lookup {
+     ($index:literal) => {
+         lines!(
+@@ -258,7 +258,7 @@ impl HuffmanTable {
+     #[inline(always)]
+     unsafe fn compact(&self, pairs: &[u8; 16], to: *mut u8) -> usize {
+         cfg_select! {
+-            miri => {
++            any(miri, bun_no_asm) => {
+                 pairs.as_chunks().0.iter().fold(0, |len, &[first, second]| {
+                     // SAFETY: as the caller promises.
+                     unsafe { to.add(len).cast::<[u8; 2]>().write([first, second]) };
+@@ -465,7 +465,7 @@ impl HuffmanTable {
+                 );
+                 return start + count.next_multiple_of(10);
+             }
+-            #[cfg(all(target_arch = "x86_64", not(miri)))]
++            #[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
+             if let Some(positions) = positions.as_mut_array()
+                 && has_bmi2()
+             {
+@@ -488,7 +488,7 @@ impl HuffmanTable {
+     }
+ 
+     /// SAFETY: as for `decode::<4, 3, 2, 1>()`, with BMI1 and BMI2.
+-    #[cfg(all(target_arch = "x86_64", not(miri)))]
++    #[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
+     #[inline(always)]
+     unsafe fn decode_4(
+         &self,
+@@ -589,7 +589,7 @@ impl HuffmanTable {
+     }
+ 
+     /// The same for all stages, from their start, if the codes are not long.
+-    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
++    #[cfg(not(all(target_arch = "x86_64", not(any(miri, bun_no_asm)))))]
+     #[inline(always)]
+     unsafe fn decode_8<const WIDTH: usize>(
+         &self,
+@@ -607,7 +607,7 @@ impl HuffmanTable {
+     }
+ 
+     /// With BMI1 and BMI2. What it decodes in the first 8 bytes of `src` means nothing.
+-    #[cfg(all(target_arch = "x86_64", not(miri)))]
++    #[cfg(all(target_arch = "x86_64", not(any(miri, bun_no_asm))))]
+     #[inline(never)]
+     unsafe fn decode_8<const WIDTH: usize>(
+         &self,
+diff --git a/src/highway/unzstd/mod.rs b/src/highway/unzstd/mod.rs
+index 729bdef8d6..2051e4a5d3 100644
+--- a/src/highway/unzstd/mod.rs
++++ b/src/highway/unzstd/mod.rs
+@@ -1,6 +1,6 @@
+ //! For `bun_zstd_decoder`, which is linked without the C++ objects too.
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, bun_no_asm)))]
+ macro_rules! lines {
+     ($($line:expr),* $(,)?) => { concat!($($line, "\n"),*) };
+ }
+diff --git a/src/highway/unzstd/sequences/mod.rs b/src/highway/unzstd/sequences/mod.rs
+index 2d9d8b3346..8e6d87a4bf 100644
+--- a/src/highway/unzstd/sequences/mod.rs
++++ b/src/highway/unzstd/sequences/mod.rs
+@@ -2,11 +2,11 @@
+ 
+ mod tables;
+ cfg_select! {
+-    all(target_arch = "x86_64", not(miri)) => {
++    all(target_arch = "x86_64", not(any(miri, bun_no_asm))) => {
+         #[path = "x86_64.rs"]
+         mod kernel;
+     }
+-    all(target_arch = "aarch64", not(miri)) => {
++    all(target_arch = "aarch64", not(any(miri, bun_no_asm))) => {
+         #[path = "aarch64.rs"]
+         mod kernel;
+     }
+@@ -103,7 +103,7 @@ struct Buffers<'a> {
+ }
+ 
+ /// The part of what is detached to which groups can refer without a closer look.
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, bun_no_asm)))]
+ #[repr(C)]
+ struct Reach {
+     detached_len: i32,
+@@ -111,7 +111,7 @@ struct Reach {
+     gap: i32,
+ }
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, bun_no_asm)))]
+ impl Reach {
+     #[inline(always)]
+     fn new(buffers: &Buffers<'_>) -> Self {
+@@ -224,7 +224,7 @@ fn resolve(repeats: &mut [u32; GROUP], value: u32, literal_len: u32) -> u32 {
+ }
+ 
+ /// By what four sequences repeat: their offsets and the next to repeat, as indices into four new ones and the last.
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, bun_no_asm)))]
+ static ORDERS: [[u8; GROUP]; 256] = {
+     let (mut orders, mut index) = ([[0; GROUP]; _], 0);
+     while index < orders.len() {
+@@ -247,7 +247,7 @@ static ORDERS: [[u8; GROUP]; 256] = {
+ };
+ 
+ /// By their length.
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, bun_no_asm)))]
+ #[repr(C)]
+ struct Periods {
+     /// To fill a chunk.
+@@ -256,7 +256,7 @@ struct Periods {
+     strides: [u8; 16],
+ }
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, bun_no_asm)))]
+ impl Periods {
+     const ALL: Self = {
+         let (mut shuffles, mut strides, mut len) = ([[0; _]; _], [0; _], 1);
+@@ -324,7 +324,7 @@ impl Group {
+     }
+ 
+     /// The second stage, for a group that starts at `position`. The compiler vectorizes every other loop.
+-    #[cfg(any(target_arch = "x86_64", miri))]
++    #[cfg(any(target_arch = "x86_64", any(miri, bun_no_asm)))]
+     #[inline(always)]
+     fn prepare(&mut self, repeats: &mut [u32; GROUP], position: usize, span: i32) {
+         let [mut uppers, mut bits, mut literal_lens, mut match_lens] = [[0; GROUP]; _];
+@@ -413,7 +413,7 @@ impl Group {
+                 .wrapping_offset(self.sources[index] as isize)
+                 .cast_const();
+             // Only kernels make it leave the tape.
+-            if !cfg!(miri) {
++            if !cfg!(any(miri, bun_no_asm)) {
+                 from = core::ptr::with_exposed_provenance(from.addr());
+             }
+             let to = out.add(match_start as usize);
+@@ -760,14 +760,14 @@ impl<'a> Sequences<'a> {
+             self.groups.iter_mut().for_each(Group::distrust_sources);
+         }
+         cfg_select! {
+-            miri => self.run_portably(&buffers),
++            any(miri, bun_no_asm) => self.run_portably(&buffers),
+             _ => kernel::run(self, &buffers),
+         };
+         // SAFETY: the sequences have written all up to there, from what is initialized.
+         unsafe { tape.extend_to(self.positions().1) };
+     }
+ 
+-    #[cfg(any(target_arch = "x86_64", miri))]
++    #[cfg(any(target_arch = "x86_64", any(miri, bun_no_asm)))]
+     #[inline(always)]
+     fn run_portably(&mut self, buffers: &Buffers<'_>) {
+         self.run_with(
+@@ -780,7 +780,7 @@ impl<'a> Sequences<'a> {
+     }
+ 
+     /// With a kernel that stopped `at` addresses in a group, the literals and the output, where that group starts.
+-    #[cfg(not(miri))]
++    #[cfg(not(any(miri, bun_no_asm)))]
+     #[inline(always)]
+     fn catch_up(
+         &mut self,
+@@ -924,7 +924,7 @@ impl<'a> Sequences<'a> {
+         self.is_prepared = true;
+     }
+ 
+-    #[cfg(any(target_arch = "x86_64", miri))]
++    #[cfg(any(target_arch = "x86_64", any(miri, bun_no_asm)))]
+     #[inline(always)]
+     fn prepare(&mut self) {
+         let (position, span) = (self.waiting_position(), self.span());
+@@ -962,7 +962,7 @@ impl<'a> Sequences<'a> {
+     }
+ 
+     /// All stages at once.
+-    #[cfg(any(target_arch = "x86_64", miri))]
++    #[cfg(any(target_arch = "x86_64", any(miri, bun_no_asm)))]
+     #[inline(always)]
+     fn overlap(&mut self, buffers: &Buffers<'_>, finder: &mut Finder) {
+         let (first_rows, is_wide, is_far) =
+diff --git a/src/install_types/resolver_hooks.rs b/src/install_types/resolver_hooks.rs
+index 5437f68429..a2fcc1dbb1 100644
+--- a/src/install_types/resolver_hooks.rs
++++ b/src/install_types/resolver_hooks.rs
+@@ -903,6 +903,8 @@ impl Architecture {
+     pub const CURRENT: Self = Self(Self::ARM64);
+     #[cfg(target_arch = "x86_64")]
+     pub const CURRENT: Self = Self(Self::X64);
++    #[cfg(target_arch = "powerpc64")]
++    pub const CURRENT: Self = Self(Self::PPC64);
+ 
+     #[inline]
+     pub fn is_match(self, target: Self) -> bool {
+diff --git a/src/malloc/os/unix.rs b/src/malloc/os/unix.rs
+index 8d2d9b56a4..e778535bb1 100644
+--- a/src/malloc/os/unix.rs
++++ b/src/malloc/os/unix.rs
+@@ -62,6 +62,14 @@ unsafe fn system_call(number: libc::c_long, [a, b, c, d]: [usize; 4]) -> isize {
+         core::arch::asm!(
+             "svc 0", in("x8") number, inlateout("x0") a => result, in("x1") b, in("x2") c, in("x3") d, options(nostack),
+         );
++        // Inline assembly for PowerPC is not stable: through the C library, with its
++        // failures turned back into the kernel's -errno, and errno as it was.
++        #[cfg(target_arch = "powerpc64")]
++        {
++            let _errno = keep_errno();
++            let returned = libc::syscall(number, a, b, c, d);
++            result = if returned == -1 { -(errno().get() as isize) } else { returned as isize };
++        }
+     }
+     result
+ }
+@@ -84,6 +92,12 @@ unsafe fn open_directly(path: *const c_char, flags: c_int, mode: usize) -> c_int
+             "svc 0", inlateout("x8") libc::SYS_openat => _, inlateout("x0") dir => result, inlateout("x1") path => _,
+             inlateout("x2") flags => _, inlateout("x3") mode => _, lateout("x4") _, lateout("x5") _, options(nostack),
+         );
++        #[cfg(target_arch = "powerpc64")]
++        {
++            let _errno = keep_errno();
++            let returned = libc::syscall(libc::SYS_openat, dir, path, flags, mode);
++            result = if returned == -1 { -(errno().get() as isize) } else { returned as isize };
++        }
+     }
+     result as c_int
+ }
+@@ -902,7 +916,14 @@ impl Drop for File {
+     }
+ }
+ 
++/// ELFv2 code keeps a back chain, not frame records: no backtrace there.
++#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++pub(crate) fn backtrace(_frames: &mut [usize]) -> usize {
++    0
++}
++
+ /// Follows the frame pointers: a release build has no unwind tables.
++#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+ #[inline(never)]
+ pub(crate) fn backtrace(frames: &mut [usize]) -> usize {
+     let _errno = keep_errno();
+diff --git a/src/options_types/compile_target.rs b/src/options_types/compile_target.rs
+index 9bfcc3f4b6..7a2b7dc984 100644
+--- a/src/options_types/compile_target.rs
++++ b/src/options_types/compile_target.rs
+@@ -443,6 +443,7 @@ impl CompileTarget {
+         let arch: &'static [u8] = match self.arch {
+             Architecture::X64 => b"\"x64\"",
+             Architecture::Arm64 => b"\"arm64\"",
++            Architecture::Ppc64 => b"\"ppc64\"",
+             Architecture::Wasm => b"\"wasm\"",
+         };
+         const VERSION: &[u8] =
+diff --git a/src/platform/linux.rs b/src/platform/linux.rs
+index e659d678db..d43d6b5e81 100644
+--- a/src/platform/linux.rs
++++ b/src/platform/linux.rs
+@@ -66,7 +66,20 @@ unsafe fn raw_syscall6(
+         }
+         return ret;
+     }
+-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++    #[cfg(target_arch = "powerpc64")]
++    {
++        // Through libc's syscall(3): `sc` reports failure in cr0.SO with a
++        // positive errno in r3, which is not this function's convention, and
++        // inline assembly for PowerPC is not stable. Callers get `-errno`.
++        // SAFETY: the caller's obligations are those of the syscall itself.
++        let ret = unsafe { libc::syscall(nr as libc::c_long, a1, a2, a3, a4, a5, a6) };
++        if ret == -1 {
++            // SAFETY: __errno_location() is this thread's errno.
++            return -(unsafe { *libc::__errno_location() } as isize);
++        }
++        return ret as isize;
++    }
++    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "powerpc64")))]
+     compile_error!("raw_syscall6: unsupported architecture");
+ }
+ 
+diff --git a/src/runtime/cli/upgrade_command.rs b/src/runtime/cli/upgrade_command.rs
+index 29e4bbc931..3a7d0e5806 100644
+--- a/src/runtime/cli/upgrade_command.rs
++++ b/src/runtime/cli/upgrade_command.rs
+@@ -81,6 +81,8 @@ impl Version {
+ 
+     pub(crate) const ARCH_LABEL: &'static str = if cfg!(target_arch = "aarch64") {
+         "aarch64"
++    } else if cfg!(target_arch = "powerpc64") {
++        "ppc64le"
+     } else {
+         "x64"
+     };
+diff --git a/src/runtime/server/server_body.rs b/src/runtime/server/server_body.rs
+index da73e547e7..eaa95734b6 100644
+--- a/src/runtime/server/server_body.rs
++++ b/src/runtime/server/server_body.rs
+@@ -135,6 +135,7 @@ pub(crate) mod BunInfo {
+         match arch {
+             Architecture::X64 => b"x64",
+             Architecture::Arm64 => b"arm",
++            Architecture::Ppc64 => b"ppc64",
+             Architecture::Wasm => b"wasm",
+         }
+     }
+diff --git a/src/sys/linux_syscall.rs b/src/sys/linux_syscall.rs
+index f0efd5b3a1..e26152d61c 100644
+--- a/src/sys/linux_syscall.rs
++++ b/src/sys/linux_syscall.rs
+@@ -46,7 +46,7 @@ fn errno() -> i32 {
+ }
+ 
+ #[inline(always)]
+-#[cfg(all(target_os = "linux", not(miri)))]
++#[cfg(all(target_os = "linux", not(any(miri, bun_no_asm))))]
+ fn fd_register(fd: i32) -> usize {
+     debug_assert!(fd >= 0 || fd == libc::AT_FDCWD, "invalid fd {fd}");
+     fd as u32 as usize
+@@ -54,7 +54,7 @@ fn fd_register(fd: i32) -> usize {
+ 
+ /// For a syscall without a path. `-errno` on failure.
+ #[inline(always)]
+-#[cfg(all(target_os = "linux", not(miri)))]
++#[cfg(all(target_os = "linux", not(any(miri, bun_no_asm))))]
+ unsafe fn syscall(number: libc::c_long, fd: i32, [b, c, d]: [usize; 3]) -> isize {
+     let result;
+     let a = fd_register(fd);
+@@ -78,7 +78,7 @@ unsafe fn syscall(number: libc::c_long, fd: i32, [b, c, d]: [usize; 3]) -> isize
+ 
+ /// [`syscall`] with a path. Gives up the registers that the kernel keeps: PRoot (Termux) leaves them changed.
+ #[inline(always)]
+-#[cfg(all(target_os = "linux", not(miri)))]
++#[cfg(all(target_os = "linux", not(any(miri, bun_no_asm))))]
+ unsafe fn syscall_at(number: libc::c_long, dir: Fd, path: &ZStr, [c, d]: [usize; 2]) -> isize {
+     let result;
+     let dir = fd_register(dir.native());
+@@ -106,7 +106,7 @@ unsafe fn syscall_at(number: libc::c_long, dir: Fd, path: &ZStr, [c, d]: [usize;
+ macro_rules! raw_or_libc {
+     ($raw:expr, $libc:expr $(,)?) => {
+         cfg_select! {
+-            all(target_os = "linux", not(miri)) => $raw,
++            all(target_os = "linux", not(any(miri, bun_no_asm))) => $raw,
+             _ => match $libc as isize {
+                 -1 => -(errno() as isize),
+                 result => result,
+@@ -314,6 +314,7 @@ const _: () = assert!(
+         == cfg_select! {
+             target_arch = "x86_64" => 144,
+             target_arch = "aarch64" => 128,
++            target_arch = "powerpc64" => 144,
+         }
+ );
+ 
+diff --git a/src/tcc_sys/tcc.rs b/src/tcc_sys/tcc.rs
+index 496638f387..c1a6fa2a53 100644
+--- a/src/tcc_sys/tcc.rs
++++ b/src/tcc_sys/tcc.rs
+@@ -11,7 +11,8 @@ pub use State as TCCState;
+ type TCCErrorFunc = extern "C" fn(messages: &ErrorMessages, msg: CStrRef<'_>);
+ 
+ // `libtcc.a` is only built where `cfg.tinycc` is true (`scripts/build/config.ts`):
+-// not Android, not FreeBSD (the vendored fork doesn't support those targets).
++// not Android, not FreeBSD (the vendored fork doesn't support those targets), not
++// powerpc64 (TinyCC has no PowerPC backend).
+ // On those platforms these `extern "C"` decls would be undefined at link:
+ // `bun_runtime::ffi::ffi_body::{Source::add,
+ // CompileC::compile}` are reachable from `extern "C"` JS bindings and the
+@@ -29,12 +30,12 @@ macro_rules! tcc_externs {
+         mod raw {
+             use super::*;
+ 
+-            #[cfg(not(any(target_os = "android", target_os = "freebsd")))]
++            #[cfg(not(any(target_os = "android", target_os = "freebsd", target_arch = "powerpc64")))]
+             unsafe extern "C" {
+                 $($(#[$attr])* pub(super) fn $name($($arg: $ty),*) $(-> $ret)?;)*
+             }
+             $(
+-                #[cfg(any(target_os = "android", target_os = "freebsd"))]
++                #[cfg(any(target_os = "android", target_os = "freebsd", target_arch = "powerpc64"))]
+                 #[allow(unused_variables, clippy::missing_safety_doc)]
+                 pub(super) unsafe extern "C" fn $name($($arg: $ty),*) $(-> $ret)? {
+                     unreachable!(concat!(
+diff --git a/src/windows_sys/externs.rs b/src/windows_sys/externs.rs
+index 07a50e53a6..d191c4b15d 100644
+--- a/src/windows_sys/externs.rs
++++ b/src/windows_sys/externs.rs
+@@ -1888,6 +1888,8 @@ pub fn teb() -> *mut TEB {
+         core::arch::asm!("mov {}, x18", out(reg) p, options(nostack, pure, readonly));
+         p
+     }
++    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++    unreachable!("Windows runs on x64 and ARM64")
+ }
+ 
+ /// Reads the PEB pointer — `gs:[0x60]` (x64) / `TEB+0x60` (ARM64).
+@@ -1916,6 +1918,8 @@ pub fn peb() -> *const PEB {
+             .cast::<core::ffi::c_void>()
+             .cast::<*const PEB>()
+     }
++    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++    unreachable!("Windows runs on x64 and ARM64")
+ }
+ 
+ // ── Console ctrl-handler dwCtrlType values (`wincon.h`) ───────────────────

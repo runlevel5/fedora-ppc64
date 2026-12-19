@@ -11,36 +11,45 @@ little-endian), next to x64 and aarch64:
   baseline tuned for POWER10. clang spells the CPUs `power8`; rustc only
   knows LLVM's `pwr8`.
 - JavaScriptCore is always built from a local oven-sh/WebKit checkout,
-  as there is no prebuilt one, with USE_SYSTEM_MALLOC off so that it does
-  not exclude mimalloc.
+  as there is no prebuilt one. WebKit's lists are evaluated with
+  WTF_CPU_PPC64LE, and offlineasm and the Air opcode generator run from
+  their Ruby scripts with the PPC64 backend: the TypeScript ones have no
+  PPC64 backend.
 - TinyCC is off (it has no PowerPC backend), and LTO is off by default.
-- zlib-ng builds its POWER8/POWER9 kernels. libjpeg-turbo builds its C
-  paths.
 - BoringSSL accepts powerpc64le as a target CPU (portable C, no
-  assembly), and mimalloc gets a yield instruction for
-  mi_atomic_pause(): its fallback does not compile as C++.
+  assembly).
 ---
- patches/boringssl/ppc64le.patch      | 18 +++++++++++++++++
- patches/mimalloc/ppc64-pause.patch   | 20 +++++++++++++++++++
+ Cargo.toml                           |  2 +-
+ patches/boringssl/ppc64le.patch      | 18 +++++++++++++
  scripts/build/binary-expectations.ts |  2 +-
  scripts/build/buildOptionsRs.ts      |  1 +
  scripts/build/bun.ts                 |  2 +-
- scripts/build/config.ts              | 29 +++++++++++++++++++---------
- scripts/build/deps/boringssl.ts      |  2 ++
- scripts/build/deps/libjpeg-turbo.ts  |  9 +++++++--
- scripts/build/deps/mimalloc.ts       |  2 +-
- scripts/build/deps/webkit.ts         |  3 ++-
- scripts/build/deps/zlib.ts           | 23 ++++++++++++++++++++++
- scripts/build/flags.ts               |  5 +++++
- scripts/build/rust.ts                |  8 +++++---
+ scripts/build/codegen.ts             |  2 +-
+ scripts/build/config.ts              | 29 ++++++++++++++-------
+ scripts/build/deps/boringssl.ts      |  1 +
+ scripts/build/deps/webkit.ts         | 39 +++++++++++++++++++++-------
+ scripts/build/flags.ts               | 10 +++++++
+ scripts/build/rust.ts                | 12 ++++++---
  scripts/build/tools.ts               |  1 +
- 14 files changed, 107 insertions(+), 18 deletions(-)
+ 12 files changed, 93 insertions(+), 26 deletions(-)
  create mode 100644 patches/boringssl/ppc64le.patch
- create mode 100644 patches/mimalloc/ppc64-pause.patch
 
+diff --git a/Cargo.toml b/Cargo.toml
+index dbb1120d85..6a4dd62cc4 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -234,7 +234,7 @@ warnings = { level = "deny", priority = -1 }
+ # (`--cfg=...` + `--check-cfg=cfg(...)`) by scripts/build/rust.ts; register
+ # them here so a plain `cargo build` / `cargo check` (without those flags)
+ # doesn't warn.
+-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bun_asan)', 'cfg(bun_debug)', 'cfg(bun_fuzzilli)', 'cfg(bun_hardened)', 'cfg(bun_locked_environment)', 'cfg(bun_hardened_malloc)', 'cfg(bun_bti)', 'cfg(bun_refuses_execute_only_start)', 'cfg(bun_starts_without_mdwe)', 'cfg(bun_system_icu)', 'cfg(socket_fault_injection)', 'cfg(bun_disallow_code_generation_from_strings)', 'cfg(bun_sema_mimalloc)', 'cfg(mordant)'] }
++unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bun_asan)', 'cfg(bun_debug)', 'cfg(bun_fuzzilli)', 'cfg(bun_hardened)', 'cfg(bun_locked_environment)', 'cfg(bun_hardened_malloc)', 'cfg(bun_bti)', 'cfg(bun_no_asm)', 'cfg(bun_refuses_execute_only_start)', 'cfg(bun_starts_without_mdwe)', 'cfg(bun_system_icu)', 'cfg(socket_fault_injection)', 'cfg(bun_disallow_code_generation_from_strings)', 'cfg(bun_sema_mimalloc)', 'cfg(mordant)'] }
+ # link.exe unconditionally prints "Creating library X.dll.lib and object
+ # X.dll.exp" to stdout when linking each proc-macro DLL on Windows hosts;
+ # there is no linker flag to suppress it. The lint already exempts itself
 diff --git a/patches/boringssl/ppc64le.patch b/patches/boringssl/ppc64le.patch
 new file mode 100644
-index 000000000..27d2b8229
+index 0000000000..27d2b82294
 --- /dev/null
 +++ b/patches/boringssl/ppc64le.patch
 @@ -0,0 +1,18 @@
@@ -62,37 +71,11 @@ index 000000000..27d2b8229
 + #elif defined(__riscv) && __SIZEOF_POINTER__ == 8
 + #define OPENSSL_64_BIT
 + #define OPENSSL_RISCV64
-diff --git a/patches/mimalloc/ppc64-pause.patch b/patches/mimalloc/ppc64-pause.patch
-new file mode 100644
-index 000000000..c506ba327
---- /dev/null
-+++ b/patches/mimalloc/ppc64-pause.patch
-@@ -0,0 +1,20 @@
-+Give mi_atomic_pause() a powerpc64 instruction.
-+
-+The fallback arm spells its memory order `mi_memory_order_seq_cst`, which is
-+only a name in C: C++ needs `mi_memory_order(seq_cst)`, so the header does
-+not compile as C++ on an architecture without its own arm. `or 27,27,27` is
-+the yield hint.
-+
-+--- a/include/mimalloc/atomic.h
-++++ b/include/mimalloc/atomic.h
-+@@ -425,6 +425,10 @@
-+ static inline void mi_atomic_pause(void) {
-+   __asm__ volatile ("yield" ::: "memory");
-+ }
-++#elif (defined(__GNUC__) || defined(__clang__)) && defined(__powerpc64__)
-++static inline void mi_atomic_pause(void) {
-++  __asm__ volatile ("or 27,27,27" ::: "memory");  // yield
-++}
-+ #else
-+ static inline void mi_atomic_pause(void) {
-+   mi_atomic_thread_fence(mi_memory_order_seq_cst);
 diff --git a/scripts/build/binary-expectations.ts b/scripts/build/binary-expectations.ts
-index d256873a9..c20d30fd0 100644
+index 4252b62429..bdab532057 100644
 --- a/scripts/build/binary-expectations.ts
 +++ b/scripts/build/binary-expectations.ts
-@@ -410,7 +410,7 @@ export function binaryExpectations(cfg: Config): BinaryExpectations {
+@@ -532,7 +532,7 @@ export function binaryExpectations(cfg: Config): BinaryExpectations {
          // bun otherwise takes from the loader (__tls_get_addr); on aarch64 the stack-protector
          // guard (__stack_chk_guard) is a loader export too, so the loader stays.
          if (cfg.asan) neededLibs.push("libresolv.so.2", "librt.so.1");
@@ -102,10 +85,10 @@ index d256873a9..c20d30fd0 100644
          // bun runs on.
          maxSymbolVersions = { GLIBC: "2.17" };
 diff --git a/scripts/build/buildOptionsRs.ts b/scripts/build/buildOptionsRs.ts
-index 41f2e4da7..148e04f0d 100644
+index 66b194347c..477d4d73da 100644
 --- a/scripts/build/buildOptionsRs.ts
 +++ b/scripts/build/buildOptionsRs.ts
-@@ -69,6 +69,7 @@ export function generateBuildOptionsRs(cfg: CodegenFields): string {
+@@ -68,6 +68,7 @@ export function generateBuildOptionsRs(n: Graph, cfg: CodegenFields): string {
      "pub const ENABLE_TINYCC: bool = !cfg!(any(",
      `    target_os = "android",`,
      `    target_os = "freebsd",`,
@@ -114,26 +97,39 @@ index 41f2e4da7..148e04f0d 100644
      "",
    ];
 diff --git a/scripts/build/bun.ts b/scripts/build/bun.ts
-index e55cc310e..31ab3966f 100644
+index b2f64c1700..f3420882d1 100644
 --- a/scripts/build/bun.ts
 +++ b/scripts/build/bun.ts
-@@ -712,7 +712,7 @@ function emitSmokeTest(n: Ninja, cfg: Config, exe: string, exeName: string, stri
+@@ -771,7 +771,7 @@ function emitSmokeTest(n: Graph, cfg: Config, exe: string, exeName: string): str
    const q = (p: string) => quote(p, cfg.windows);
    let testCmd: string;
    if (cfg.linux && cfg.asan) {
 -    const arch = cfg.x64 ? "x86_64" : "aarch64";
 +    const arch = cfg.x64 ? "x86_64" : cfg.ppc64 ? "ppc64le" : "aarch64";
-     // sh -c with parens: without grouping the `||` fallback would swallow a
-     // failure of the first form.
-     testCmd = `sh -c '( setarch ${arch} -R ${q(exe)} --revision || ${q(exe)} --revision )'`;
+     testCmd = `setarch ${arch} -R ${q(exe)} --revision || ${q(exe)} --revision`;
+   } else {
+     testCmd = `${q(exe)} --revision`;
+diff --git a/scripts/build/codegen.ts b/scripts/build/codegen.ts
+index c62da287c0..6fc799ff9c 100644
+--- a/scripts/build/codegen.ts
++++ b/scripts/build/codegen.ts
+@@ -66,7 +66,7 @@ export function codegenTarget(cfg: CodegenFields): { platform: string; arch: str
+           : cfg.os === "freebsd"
+             ? "freebsd"
+             : "linux";
+-  const arch = cfg.x64 ? "x64" : "arm64";
++  const arch = cfg.x64 ? "x64" : cfg.ppc64 ? "ppc64" : "arm64";
+   return { platform, arch };
+ }
+ 
 diff --git a/scripts/build/config.ts b/scripts/build/config.ts
-index e32ce3113..59a38053c 100644
+index 5afad82fd1..75a32b86b2 100644
 --- a/scripts/build/config.ts
 +++ b/scripts/build/config.ts
 @@ -8,7 +8,7 @@
  
  import { execSync } from "node:child_process";
- import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 -import { homedir, arch as hostArch, platform as hostPlatform } from "node:os";
 +import { endianness, homedir, arch as hostArch, platform as hostPlatform } from "node:os";
  import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -148,7 +144,7 @@ index e32ce3113..59a38053c 100644
  export type Abi = "gnu" | "musl" | "android";
  export type BuildType = "Debug" | "Release" | "RelWithDebInfo" | "MinSizeRel";
  /** `full` builds bun. `codegen` runs the code generators and nothing else; it resolves a {@link CodegenConfig}, not a {@link Config}. */
-@@ -88,6 +88,8 @@ export interface Config {
+@@ -98,6 +98,8 @@ export interface Config {
    unix: boolean;
    x64: boolean;
    arm64: boolean;
@@ -157,7 +153,7 @@ index e32ce3113..59a38053c 100644
  
    /**
     * What's running the build. Differs from os/arch/windows (target) in a
-@@ -543,7 +545,9 @@ export function detectHost(): Host {
+@@ -648,7 +650,9 @@ export function detectHost(): Host {
        ? "x64"
        : a === "arm64"
          ? "aarch64"
@@ -168,7 +164,7 @@ index e32ce3113..59a38053c 100644
              throw new BuildError(`Unsupported host architecture: ${a}`, { hint: "Bun builds on x64 or arm64" });
            })();
  
-@@ -584,7 +588,7 @@ export function detectFreebsdSysroot(arch: Arch): string | undefined {
+@@ -705,7 +709,7 @@ export function detectFreebsdSysroot(arch: Arch): string | undefined {
    const env = process.env.FREEBSD_SYSROOT;
    if (env && looksValid(env)) return env;
    const candidate = locations.freebsdSysroot[arch];
@@ -177,7 +173,7 @@ index e32ce3113..59a38053c 100644
  }
  
  /**
-@@ -597,7 +601,7 @@ export function detectLinuxGlibcSysroot(arch: Arch): string | undefined {
+@@ -718,7 +722,7 @@ export function detectLinuxGlibcSysroot(arch: Arch): string | undefined {
    const env = process.env.LINUX_GLIBC_SYSROOT;
    if (env && looksValid(env)) return env;
    const candidate = locations.glibcSysroot[arch];
@@ -186,7 +182,7 @@ index e32ce3113..59a38053c 100644
  }
  
  /**
-@@ -610,7 +614,7 @@ export function detectLinuxMuslSysroot(arch: Arch): string | undefined {
+@@ -731,7 +735,7 @@ export function detectLinuxMuslSysroot(arch: Arch): string | undefined {
    const env = process.env.LINUX_MUSL_SYSROOT;
    if (env && looksValid(env)) return env;
    const candidate = locations.muslSysroot[arch];
@@ -195,7 +191,7 @@ index e32ce3113..59a38053c 100644
  }
  
  /**
-@@ -901,6 +905,7 @@ export type CodegenFields = Pick<
+@@ -1013,6 +1017,7 @@ export type CodegenFields = Pick<
    | "os"
    | "abi"
    | "x64"
@@ -203,7 +199,7 @@ index e32ce3113..59a38053c 100644
    | "debug"
    | "cwd"
    | "buildDir"
-@@ -928,7 +933,7 @@ export function resolveCodegenConfig(partial: PartialConfig, toolchain: JsToolch
+@@ -1040,7 +1045,7 @@ export function resolveCodegenConfig(partial: PartialConfig, toolchain: JsToolch
    const arch = partial.arch ?? host.arch;
    const { linux, darwin, windows, freebsd, darwinCross, buildType, release, ci, buildkite, asan, ...base } =
      resolveBase(partial, host, os, arch, toolchain);
@@ -212,7 +208,7 @@ index e32ce3113..59a38053c 100644
  }
  
  export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Config {
-@@ -980,6 +985,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
+@@ -1093,6 +1098,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
    const unix = linux || darwin || freebsd;
    const x64 = arch === "x64";
    const arm64 = arch === "aarch64";
@@ -220,16 +216,16 @@ index e32ce3113..59a38053c 100644
    // Windows target on a non-Windows host (clang-cl + lld-link + xwin
    // sysroot). See the cross block further down.
  
-@@ -1014,6 +1020,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
-   // Windows arm64: off — oven-sh/WebKit ships no bun-webkit-windows-arm64-lto
-   // (LLVM's CodeView emitter aborts on ARM64 NEON tuple registers when JSC
-   // goes through LTO), so forcing it off also keeps the fetch from 404ing.
+@@ -1123,6 +1129,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
+   // __sancov_gen_.1"). The copies of an inline function that ThinLTO does not
+   // keep become available_externally, their module-private guards included,
+   // and inlining one leaves a reference to guards that nothing defines.
 +  // ppc64le: off by default (not built that way upstream; `--lto=on` to try it).
 +  if (ppc64 && partial.lto === undefined) lto = false;
-   if ((asan && lto) || fuzzilli || abi === "android" || freebsd || (windows && arm64)) {
+   if (asan || fuzzilli) {
      lto = false;
    }
-@@ -1062,7 +1070,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
+@@ -1181,7 +1189,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
  
    // TinyCC: off on Android (no upstream bionic support; FFI cc() falls back
    // to dlopen-only) and FreeBSD (oven-sh/tinycc has no FreeBSD target).
@@ -239,137 +235,134 @@ index e32ce3113..59a38053c 100644
  
    const valgrind = partial.valgrind ?? false;
    const hardened = partial.hardened ?? false;
-@@ -1301,6 +1310,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
+@@ -1200,7 +1209,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
+   const vendorDir = resolve(cwd, "vendor");
+ 
+   const localDeps = parseLocalDeps(partial.localDeps, cwd);
+-  const webkit = partial.webkit ?? (localDeps.WebKit !== undefined ? "local" : "prebuilt");
++  // ppc64le: oven-sh/WebKit publishes no prebuilt JavaScriptCore, so whatever the profile says it is the local one.
++  const webkit = arch === "ppc64le" ? "local" : (partial.webkit ?? (localDeps.WebKit !== undefined ? "local" : "prebuilt"));
+   if (webkit === "local") {
+     localDeps.WebKit ??= expandLocalPath(process.env.BUN_WEBKIT_PATH || resolve(vendorDir, "WebKit"), cwd);
+   }
+@@ -1501,6 +1511,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
      unix,
      x64,
      arm64,
 +    ppc64,
      host,
-     canRunOnHost: os === host.os && arch === host.arch && (!linux || abi === (detectLinuxAbi() ?? abi)),
-     exeSuffix,
-@@ -1334,7 +1344,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
-     timeTrace: partial.timeTrace ?? false,
-     ci,
-     buildkite,
--    webkit: partial.webkit ?? "prebuilt",
-+    // ppc64le: oven-sh/WebKit publishes no prebuilt JavaScriptCore, so whatever the profile says it is the local one.
-+    webkit: ppc64 ? "local" : (partial.webkit ?? "prebuilt"),
-     localDeps: parseLocalDeps(partial.localDeps, cwd),
-     packageManager,
-     cwd,
+     canRunOnHost:
+       os === host.os &&
 diff --git a/scripts/build/deps/boringssl.ts b/scripts/build/deps/boringssl.ts
-index 734ac067b..5034beff9 100644
+index 79a6d6064c..4700dde541 100644
 --- a/scripts/build/deps/boringssl.ts
 +++ b/scripts/build/deps/boringssl.ts
-@@ -36,6 +36,8 @@ export const boringssl: Dependency = {
-     commit: BORINGSSL_COMMIT,
-   }),
- 
-+  patches: ["patches/boringssl/ppc64le.patch"],
-+
-   build: cfg => {
-     // win-x64 uses NASM-syntax .asm; everything else (including win-aarch64)
-     // uses gas .S that clang assembles.
-diff --git a/scripts/build/deps/libjpeg-turbo.ts b/scripts/build/deps/libjpeg-turbo.ts
-index 4ed399657..b83561ac4 100644
---- a/scripts/build/deps/libjpeg-turbo.ts
-+++ b/scripts/build/deps/libjpeg-turbo.ts
-@@ -102,7 +102,12 @@ export const libjpegTurbo: Dependency = {
+@@ -43,6 +43,7 @@ export const boringssl: Dependency = {
+     "patches/boringssl/credentials-inherit-sigalgs.patch",
+     "patches/boringssl/record-buffer-allocator.patch",
+     "patches/boringssl/psk-cipher-aliases.patch",
++    "patches/boringssl/ppc64le.patch",
    ],
  
    build: cfg => {
--    const withSimd: [string, string] = ["#cmakedefine WITH_SIMD 1", "#define WITH_SIMD 1"];
-+    // ppc64le: the C paths. libjpeg-turbo has AltiVec code (simd/powerpc) that is not wired up here yet.
-+    const simd = !cfg.ppc64;
-+    const withSimd: [string, string] = [
-+      "#cmakedefine WITH_SIMD 1",
-+      simd ? "#define WITH_SIMD 1" : "/* #undef WITH_SIMD */",
-+    ];
-     const srcDir = depSourceDir(cfg, "libjpeg-turbo");
-     const hostWin = cfg.host.os === "windows";
-     return {
-@@ -112,7 +117,7 @@ export const libjpegTurbo: Dependency = {
-         ...TURBOJPEG.map(f => `src/${f}.c`),
-         "jbun_stubs.c",
-         // dispatcher (provides jsimd_set_* the core calls when WITH_SIMD):
--        "simd/jsimd.c",
-+        ...(simd ? ["simd/jsimd.c"] : []),
-         ...(cfg.arm64 ? SIMD_ARM64.map(f => `simd/${f}.c`) : []),
-         ...(cfg.x64 ? SIMD_X64.map(f => `simd/${f}.asm`) : []),
-       ],
-diff --git a/scripts/build/deps/mimalloc.ts b/scripts/build/deps/mimalloc.ts
-index e4415d458..fa8cc3a0f 100644
---- a/scripts/build/deps/mimalloc.ts
-+++ b/scripts/build/deps/mimalloc.ts
-@@ -24,7 +24,7 @@ export const mimalloc: Dependency = {
-     commit: MIMALLOC_COMMIT,
-   }),
- 
--  patches: ["patches/mimalloc/new-oom-hook.patch"],
-+  patches: ["patches/mimalloc/new-oom-hook.patch", "patches/mimalloc/ppc64-pause.patch"],
- 
-   build: cfg => {
-     // ─── Override behavior (global malloc replacement) ───
 diff --git a/scripts/build/deps/webkit.ts b/scripts/build/deps/webkit.ts
-index 4e2fd93db..a9273f8c2 100644
+index 83ba3f5459..c674a93799 100644
 --- a/scripts/build/deps/webkit.ts
 +++ b/scripts/build/deps/webkit.ts
-@@ -342,7 +342,8 @@ export const webkit: Dependency = {
-       USE_BUN_JSC_ADDITIONS: "ON",
-       USE_BUN_EVENT_LOOP: "ON",
-       // Match the prebuilt: JSC allocates through Bun's mimalloc, not libpas.
--      ...(cfg.asan ? {} : { USE_MIMALLOC: "ON", USE_EXTERNAL_MIMALLOC: "ON" }),
-+      // USE_SYSTEM_MALLOC is WebKit's default where it has no libpas (ppc64le), and excludes mimalloc.
-+      ...(cfg.asan ? {} : { USE_MIMALLOC: "ON", USE_EXTERNAL_MIMALLOC: "ON", USE_SYSTEM_MALLOC: "OFF" }),
-       ENABLE_BUN_SKIP_FAILING_ASSERTIONS: "ON",
-       ALLOW_LINE_AND_COLUMN_NUMBER_IN_BUILTINS: "ON",
-       ENABLE_REMOTE_INSPECTOR: "ON",
-diff --git a/scripts/build/deps/zlib.ts b/scripts/build/deps/zlib.ts
-index a4cd33348..317816790 100644
---- a/scripts/build/deps/zlib.ts
-+++ b/scripts/build/deps/zlib.ts
-@@ -112,6 +112,21 @@ const ARM: SimdKernel[] = [
-   { define: "ARM_CRC32", flags: ["-march=armv8-a+crc"], sources: ["crc32_armv8"] },
- ];
+@@ -755,6 +755,8 @@ function webkitLists(wk: WebKitBuild): WebKitLists {
+     ...flag("ENABLE_JAVASCRIPTCORE_TOOLS", cfg.darwin),
+     ...flag("WTF_CPU_X86_64", cfg.x64),
+     ...flag("WTF_CPU_ARM64", cfg.arm64),
++    ...flag("WTF_CPU_PPC64", cfg.ppc64),
++    ...flag("WTF_CPU_PPC64LE", cfg.ppc64),
+     COMPILER_IS_GCC_OR_CLANG: "ON",
+     LOWERCASE_EVENT_LOOP_TYPE: "bun",
+     ...Object.fromEntries(buildOptions(cfg).map(([name, value]) => [name, String(value)])),
+@@ -1327,8 +1329,15 @@ function jscCodegenSteps(wk: WebKitBuild, lists: LibraryLists): { headers: strin
+   gen(wk, {
+     outputs: [join(DS, "AirOpcode.h"), join(DS, "AirOpcodeGenerated.h")],
+     implicitOutputs: [join(DS, "AirOpcodeUtils.h")],
+-    cmd: [cfg.bun, join(JSC, "b3", "air", "opcode_generator.ts"), join(JSC, "b3", "air", "AirOpcode.opcodes")],
+-    inputs: [join(JSC, "b3", "air", "opcode_generator.ts"), join(JSC, "b3", "air", "AirOpcode.opcodes")],
++    cmd: [
++      offlineAsmRunner(cfg).run,
++      join(JSC, "b3", "air", `opcode_generator${offlineAsmRunner(cfg).ext}`),
++      join(JSC, "b3", "air", "AirOpcode.opcodes"),
++    ],
++    inputs: [
++      join(JSC, "b3", "air", `opcode_generator${offlineAsmRunner(cfg).ext}`),
++      join(JSC, "b3", "air", "AirOpcode.opcodes"),
++    ],
+     desc: "AirOpcode",
+   });
+   headers.push(join(DS, "AirOpcode.h"), join(DS, "AirOpcodeGenerated.h"), join(DS, "AirOpcodeUtils.h"));
+@@ -1661,6 +1670,15 @@ function standaloneExeLinkFlags(cfg: Config): string[] {
  
-+// ppc64le: mirrors the BASEARCH_PPC_FOUND block of CMakeLists.txt. functable.c
-+// picks these at run time from AT_HWCAP/AT_HWCAP2 (power_features.c). POWER8 is
-+// the baseline we build for, so its kernels are always the ones chosen; the
-+// POWER9 compare256 only on a POWER9 or later.
-+const POWER: SimdKernel[] = [
-+  { define: "PPC_VMX", flags: ["-maltivec", "-mno-vsx"], sources: ["adler32_vmx", "slide_hash_vmx"] },
-+  {
-+    define: "POWER8_VSX",
-+    flags: ["-mcpu=power8"],
-+    sources: ["adler32_power8", "chunkset_power8", "slide_hash_power8"],
-+  },
-+  { define: "POWER8_VSX_CRC32", flags: ["-mcpu=power8"], sources: ["crc32_power8"] },
-+  { define: "POWER9", flags: ["-mcpu=power9"], sources: ["compare256_power9"] },
-+];
+ // ─── JavaScriptCore: LLInt ───
+ 
++/**
++ * What runs offlineasm and the Air opcode generator, and the extension of their
++ * scripts. The PPC64 backends of both exist only in the Ruby generators, which
++ * take the same arguments as the TypeScript ones.
++ */
++function offlineAsmRunner(cfg: Config): { run: string; ext: ".ts" | ".rb" } {
++  return cfg.ppc64 ? { run: "ruby", ext: ".rb" } : { run: cfg.bun, ext: ".ts" };
++}
 +
- /** SSE2 is the x64 fallback floor, so drop the scalar kernels it subsumes. */
- function x64Generic(): string[] {
-   const subsumed = new Set(["chunkset_c", "compare256_c", "slide_hash_c"]);
-@@ -205,6 +220,14 @@ export const zlib: Dependency = {
-       }
-       sources.push(...GENERIC.map(s => `arch/generic/${s}.c`));
-       sources.push("arch/arm/arm_features.c");
-+    } else if (cfg.ppc64) {
-+      kernels = POWER;
-+      archDir = "power";
-+      defines.PPC_FEATURES = true;
-+      defines.POWER_FEATURES = true;
-+      defines.WITH_ALL_FALLBACKS = true;
-+      sources.push(...GENERIC.map(s => `arch/generic/${s}.c`));
-+      sources.push("arch/power/power_features.c");
-     } else {
-       throw new Error(`zlib: no SIMD kernel table for arch ${cfg.arch}`);
-     }
+ /**
+  * settings extractor exe → LLIntDesiredOffsets.h → offsets extractor exe →
+  * LLIntAssembly.h, each step parsed by offlineasm: three generator
+@@ -1677,9 +1695,10 @@ function llintSteps(
+   const offlineasm = join(JSC, "offlineasm");
+   const llintAsmFiles = lists.paths("LLINT_ASM");
+   // All of them: each generator writes a hash of the directory's scripts (self_hash.ts).
+-  const offlineAsmScripts = filesIn(offlineasm, ".ts");
++  const runner = offlineAsmRunner(cfg);
++  const offlineAsmScripts = filesIn(offlineasm, runner.ext);
+   const lowLevelInterpreterAsm = join(JSC, "llint", "LowLevelInterpreter.asm");
+-  const backend = cfg.x64 ? "X86_64" : "ARM64";
++  const backend = cfg.x64 ? "X86_64" : cfg.ppc64 ? "PPC64" : "ARM64";
+   // asm.ts only (OFFLINE_ASM_FORMAT_ARGS); the two extractor generators take
+   // just the backend. --binary-format=ELF makes asm.ts emit .type/.size for
+   // each opcode label; those pair with the plain (non-.L) debug labels
+@@ -1701,8 +1720,8 @@ function llintSteps(
+   gen(wk, {
+     outputs: [llintDesiredSettings],
+     cmd: [
+-      cfg.bun,
+-      join(offlineasm, "generate_settings_extractor.ts"),
++      runner.run,
++      join(offlineasm, `generate_settings_extractor${runner.ext}`),
+       `-I${DS}/`,
+       lowLevelInterpreterAsm,
+       llintDesiredSettings,
+@@ -1723,8 +1742,8 @@ function llintSteps(
+   gen(wk, {
+     outputs: [llintDesiredOffsets],
+     cmd: [
+-      cfg.bun,
+-      join(offlineasm, "generate_offset_extractor.ts"),
++      runner.run,
++      join(offlineasm, `generate_offset_extractor${runner.ext}`),
+       `-I${DS}/`,
+       lowLevelInterpreterAsm,
+       settingsExe,
+@@ -1753,8 +1772,8 @@ function llintSteps(
+   gen(wk, {
+     outputs: [llintAssembly],
+     cmd: [
+-      cfg.bun,
+-      join(offlineasm, "asm.ts"),
++      runner.run,
++      join(offlineasm, `asm${runner.ext}`),
+       `-I${DS}/`,
+       lowLevelInterpreterAsm,
+       offsetsExe,
 diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
-index 5b322de84..4c6aa115d 100644
+index e189669713..c27b0bf677 100644
 --- a/scripts/build/flags.ts
 +++ b/scripts/build/flags.ts
-@@ -70,6 +70,11 @@ export const cpuTargetFlags: Flag[] = [
+@@ -99,6 +99,11 @@ export const cpuTargetFlags: Flag[] = [
      when: c => c.windows && c.arm64,
      desc: "ARM64 Windows: ARMv8-A base + CRC, generic tuning (clang-cl prefix required)",
    },
@@ -381,11 +374,23 @@ index 5b322de84..4c6aa115d 100644
    {
      flag: "-march=nehalem",
      when: c => c.x64,
+@@ -710,6 +715,11 @@ export const globalFlags: Flag[] = [
+ // ═══════════════════════════════════════════════════════════════════════════
+ 
+ export const bunOnlyFlags: Flag[] = [
++  {
++    flag: "-Wno-deprecated-altivec-src-compat",
++    when: c => c.ppc64,
++    desc: "ppc64le: the highway kernels convert bool vectors, which the AltiVec modes treat alike",
++  },
+   {
+     flag: "-DBUN_LOCKED_ENVIRONMENT=1",
+     when: c => c.lockEnvironment,
 diff --git a/scripts/build/rust.ts b/scripts/build/rust.ts
-index a18d3bae5..033d4ba8e 100644
+index 3b4480b10d..58f22ee319 100644
 --- a/scripts/build/rust.ts
 +++ b/scripts/build/rust.ts
-@@ -62,7 +62,7 @@ export function rustTarget(cfg: Config): string {
+@@ -61,7 +61,7 @@ export function rustTarget(cfg: Config): string {
  
  /** `rustTarget()` on the bare target platform; `abi` is linux-only. */
  export function rustTriple(os: OS, arch: Arch, abi: Abi | undefined): string {
@@ -394,7 +399,7 @@ index a18d3bae5..033d4ba8e 100644
    if (os === "darwin") return `${rustArch}-apple-darwin`;
    if (os === "windows") return `${rustArch}-pc-windows-msvc`;
    if (os === "freebsd") return `${rustArch}-unknown-freebsd`;
-@@ -155,10 +155,12 @@ function rustCpuTargetFlags(cfg: Config): string[] {
+@@ -144,10 +144,12 @@ function rustCpuTargetFlags(cfg: Config): string[] {
      assert(parsed !== null, `rustCpuTargetFlags() can't translate cpuTargetFlags entry '${clangFlag}'`);
      const kind = parsed[1]!;
      const value = parsed[2]!;
@@ -409,11 +414,22 @@ index a18d3bae5..033d4ba8e 100644
      } else {
        const [level, ...extensions] = value.split("+");
        assert(level === "armv8-a", `rustCpuTargetFlags() only knows how to spell -march=armv8-a, not -march=${value}`);
+@@ -437,6 +439,10 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
+   if (cfg.hardenedMalloc) rustflags.push("--cfg=bun_hardened_malloc");
+   rustflags.push("--check-cfg=cfg(bun_hardened)");
+   rustflags.push("--check-cfg=cfg(bun_bti)");
++  // The decoders' hand-written assembly is for x86_64 and AArch64: elsewhere they run the
++  // portable code that Miri runs.
++  rustflags.push("--check-cfg=cfg(bun_no_asm)");
++  if (cfg.ppc64) rustflags.push("--cfg=bun_no_asm");
+   if (usesBranchProtection(cfg)) rustflags.push("--cfg=bun_bti");
+   rustflags.push("--check-cfg=cfg(bun_starts_without_mdwe)");
+   rustflags.push("--check-cfg=cfg(bun_locked_environment)");
 diff --git a/scripts/build/tools.ts b/scripts/build/tools.ts
-index dfdc11780..07e08ef57 100644
+index 2383ea9b93..5155a90aba 100644
 --- a/scripts/build/tools.ts
 +++ b/scripts/build/tools.ts
-@@ -312,6 +312,7 @@ export function clangTargetArch(clang: string): Arch | undefined {
+@@ -322,6 +322,7 @@ export function clangTargetArch(clang: string): Arch | undefined {
    // aarch64-pc-windows-msvc, arm64-apple-darwin, x86_64-unknown-linux-gnu, ...
    if (/^(aarch64|arm64)/.test(triple)) return "aarch64";
    if (/^(x86_64|x64|amd64)/i.test(triple)) return "x64";
