@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 19 Dec 2026 12:20:57 +1100
+Subject: [PATCH] build: bootstrap a port from prebuilt codegen
+
+Four code generators need bun's own bundler (the built-in JS modules, the
+node fallbacks, react-refresh and the bake runtime), so the first build
+for a new architecture has no bun to run them with.
+
+With $BUN_PREBUILT_CODEGEN set to the `build/` directory of a
+`--mode=codegen --os=... --arch=...` run made on another machine, those
+edges copy their outputs from it, the Rust units run under the runtime
+that runs configure, and no bun is looked for. `--package-manager=npm`
+and Node 25 or later then build bun with no bun on the host.
+
+The codegen target's `process.arch` is `ppc64` for ppc64le, as in Node.
+---
+ scripts/build/codegen.ts          | 12 +++++++--
+ scripts/build/configure.ts        |  4 ++-
+ scripts/build/prebuilt-codegen.ts | 42 +++++++++++++++++++++++++++++++
+ scripts/build/rust/emit.ts        |  7 +++++-
+ 4 files changed, 61 insertions(+), 4 deletions(-)
+ create mode 100644 scripts/build/prebuilt-codegen.ts
+
+diff --git a/scripts/build/codegen.ts b/scripts/build/codegen.ts
+index 40556b185..2331b1415 100644
+--- a/scripts/build/codegen.ts
++++ b/scripts/build/codegen.ts
+@@ -91,7 +91,7 @@ function codegenTarget(cfg: CodegenFields): { platform: string; arch: string } {
+           : cfg.os === "freebsd"
+             ? "freebsd"
+             : "linux";
+-  const arch = cfg.x64 ? "x64" : "arm64";
++  const arch = cfg.x64 ? "x64" : cfg.ppc64 ? "ppc64" : "arm64";
+   return { platform, arch };
+ }
+ 
+@@ -128,8 +128,16 @@ export function registerCodegenRules(n: Ninja, cfg: CodegenFields): void {
+     description: "gen $desc",
+     restat: true,
+   });
++  // $BUN_PREBUILT_CODEGEN: no bun runs on this host yet (a new port). Take
++  // what these generators write from a tree generated elsewhere with
++  // `--mode=codegen` for this target; `true $args` only keeps the edge's
++  // variables in use.
++  const prebuiltCodegen = process.env.BUN_PREBUILT_CODEGEN;
+   n.rule("codegen_bun", {
+-    command: codegenCommand(bun),
++    command:
++      prebuiltCodegen !== undefined && prebuiltCodegen !== ""
++        ? `cd $cwd && true $args && ${cfg.jsRuntime} ${q(resolve(cfg.cwd, "scripts", "build", "prebuilt-codegen.ts"))} ${q(resolve(cfg.cwd, prebuiltCodegen))} ${q(cfg.buildDir)} $out`
++        : codegenCommand(bun),
+     description: "gen $desc",
+     restat: true,
+   });
+diff --git a/scripts/build/configure.ts b/scripts/build/configure.ts
+index c1e51e93b..671e6dfe3 100644
+--- a/scripts/build/configure.ts
++++ b/scripts/build/configure.ts
+@@ -67,7 +67,9 @@ export function resolveJsToolchain(packageManager: PackageManager = "bun"): JsTo
+   const windowsBin = packageManager === "npm" ? "esbuild.cmd" : "esbuild.exe";
+   const esbuild = resolve(repoRoot, "node_modules", ".bin", host.os === "windows" ? windowsBin : "esbuild");
+ 
+-  const bun = findBun(host.os);
++  // With prebuilt codegen nothing runs bun (see codegen.ts), so none is looked for.
++  const prebuiltCodegen = process.env.BUN_PREBUILT_CODEGEN;
++  const bun = prebuiltCodegen !== undefined && prebuiltCodegen !== "" ? "bun" : findBun(host.os);
+   const npm = packageManager === "npm" ? findNpm() : undefined;
+ 
+   // jsRuntime: shell-ready prefix for running .ts subprocesses. Propagate
+diff --git a/scripts/build/prebuilt-codegen.ts b/scripts/build/prebuilt-codegen.ts
+new file mode 100644
+index 000000000..53c6606ae
+--- /dev/null
++++ b/scripts/build/prebuilt-codegen.ts
+@@ -0,0 +1,42 @@
++/**
++ * Stands in for the code generators that only bun can run (the `codegen_bun`
++ * rule) when there is no bun for the build host yet: copies their outputs
++ * from a tree another machine generated with `--mode=codegen` for this
++ * target. Selected with $BUN_PREBUILT_CODEGEN (see codegen.ts).
++ *
++ *   <jsRuntime> prebuilt-codegen.ts <prebuilt build/ dir> <buildDir> <outputs...>
++ *
++ * The prebuilt tree is the generating machine's `build/` directory:
++ * `<profile>-codegen/{codegen,js}` and `types/`, plus `source/` for the
++ * few files the generators write into the source tree.
++ */
++import { cpSync, existsSync, mkdirSync, readdirSync } from "node:fs";
++import { dirname, join, relative, resolve, sep } from "node:path";
++
++const [prebuilt, buildDir, ...outputs] = process.argv.slice(2);
++if (prebuilt === undefined || buildDir === undefined) {
++  throw new Error("usage: prebuilt-codegen.ts <prebuilt build dir> <buildDir> <outputs...>");
++}
++const profile = readdirSync(prebuilt).find(name => name.endsWith("-codegen"));
++if (profile === undefined) throw new Error(`no <profile>-codegen directory in ${prebuilt}`);
++
++for (const out of outputs) {
++  const abs = resolve(buildDir, out);
++  const rel = relative(buildDir, abs);
++  // Outputs are under buildDir, beside it in build/ (types/), or in the source tree (`source/` in the prebuilt tree).
++  const up = `..${sep}`;
++  const from = rel.startsWith(up + up)
++    ? join(prebuilt, "source", rel.slice(6))
++    : rel.startsWith(up)
++      ? join(prebuilt, rel.slice(3))
++      : join(prebuilt, profile, rel);
++  if (!existsSync(from)) throw new Error(`prebuilt codegen has no ${rel} (looked for ${from})`);
++  mkdirSync(dirname(abs), { recursive: true });
++  cpSync(from, abs);
++}
++// The generators also write files their edges do not declare (BunBuiltinNames+extras.h, the bundled modules in
++// js/ that debug builds read at run time): bring over whatever is not there yet.
++for (const dir of ["codegen", "js"]) {
++  const from = join(prebuilt, profile, dir);
++  if (existsSync(from)) cpSync(from, join(buildDir, dir), { recursive: true, force: false });
++}
+diff --git a/scripts/build/rust/emit.ts b/scripts/build/rust/emit.ts
+index 1eb95d7a5..7f99f007d 100644
+--- a/scripts/build/rust/emit.ts
++++ b/scripts/build/rust/emit.ts
+@@ -52,7 +52,12 @@ export function registerRustUnitRules(n: Ninja, cfg: Config): void {
+   const q = (p: string) => quote(p, hostWin);
+   // run.ts runs under Bun whatever runs configure: it starts once per edge along a dependency chain ~30 crates
+   // deep, so runtime startup is on the critical path (bun: ~20 ms, node: ~80 ms).
+-  const run = `${q(cfg.bun)} ${q(runScript)}`;
++  // With prebuilt codegen there is no bun on this host (see codegen.ts): the runtime that runs configure runs it.
++  const prebuiltCodegen = process.env.BUN_PREBUILT_CODEGEN;
++  const run =
++    prebuiltCodegen !== undefined && prebuiltCodegen !== ""
++      ? `${cfg.jsRuntime} ${q(runScript)}`
++      : `${q(cfg.bun)} ${q(runScript)}`;
+ 
+   // Depfiles: run.ts rewrites rustc's dep-info (all emitted artifacts as targets, `# env-dep` comments) into the
+   // edge's depfile with just this edge's outputs. deps=gcc moves it into .ninja_deps. The depfile is named per edge
