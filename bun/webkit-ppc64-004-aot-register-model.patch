@@ -1,0 +1,381 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 19 Dec 2026 22:29:45 +1100
+Subject: [PATCH] PPC64: turn on AOT and give it a register model
+
+ENABLE(AOT) on Linux PPC64. The stub registers, calling convention, adapter
+frame, stub ISA, built-in table architecture and limits gain PPC64, and the
+MacroAssembler gets the entry points that image code names. Images are not
+compiled for PPC64 yet.
+---
+ .../aot/builtins/AOTBuiltinTable.h            |  2 +
+ .../aot/builtins/generator/model.ts           |  2 +-
+ .../JavaScriptCore/aot/stubs/AOTConvention.h  | 10 +++
+ .../aot/stubs/AOTStubDescriptor.h             | 10 ++-
+ .../JavaScriptCore/aot/stubs/AOTStubFrames.h  |  2 +-
+ .../aot/stubs/AOTStubRegisters.h              | 82 ++++++++++++++++++-
+ Source/JavaScriptCore/aot/support/AOTLimits.h |  4 +-
+ .../assembler/MacroAssemblerPPC64.h           | 25 ++++++
+ Source/JavaScriptCore/runtime/Options.cpp     |  4 +-
+ Source/WTF/wtf/PlatformEnable.h               |  2 +-
+ 10 files changed, 131 insertions(+), 12 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/builtins/AOTBuiltinTable.h b/Source/JavaScriptCore/aot/builtins/AOTBuiltinTable.h
+index 619f347185..f2170225dc 100644
+--- a/Source/JavaScriptCore/aot/builtins/AOTBuiltinTable.h
++++ b/Source/JavaScriptCore/aot/builtins/AOTBuiltinTable.h
+@@ -96,6 +96,8 @@ constexpr BuiltinTarget targetOfThisBuild()
+     constexpr BuiltinArchitecture architecture = BuiltinArchitecture::ARM64;
+ #elif CPU(X86_64)
+     constexpr BuiltinArchitecture architecture = BuiltinArchitecture::X86_64;
++#elif CPU(PPC64)
++    constexpr BuiltinArchitecture architecture = BuiltinArchitecture::PPC64;
+ #else
+ #error "The table of built-ins has no architecture for this processor."
+ #endif
+diff --git a/Source/JavaScriptCore/aot/builtins/generator/model.ts b/Source/JavaScriptCore/aot/builtins/generator/model.ts
+index 4d2e0f433b..ee1fd1f7eb 100644
+--- a/Source/JavaScriptCore/aot/builtins/generator/model.ts
++++ b/Source/JavaScriptCore/aot/builtins/generator/model.ts
+@@ -80,7 +80,7 @@ export type OverloadFlag = (typeof overloadFlags)[number];
+ export const instanceTests = ["None", "JSTypeEquals", "ClassInfoInherits", "SharingModeEquals"] as const;
+ export type InstanceTest = (typeof instanceTests)[number];
+ 
+-export const targetArchitectures = ["ARM64", "X86_64"] as const;
++export const targetArchitectures = ["ARM64", "X86_64", "PPC64"] as const;
+ export type TargetArchitecture = (typeof targetArchitectures)[number];
+ 
+ export const propertyActionKinds = [
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTConvention.h b/Source/JavaScriptCore/aot/stubs/AOTConvention.h
+index 74e5ed2135..d332a60849 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTConvention.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTConvention.h
+@@ -28,6 +28,14 @@ static constexpr GPRReg thisGPR = X86Registers::eax;
+ static constexpr GPRReg countGPR = X86Registers::r10;
+ static constexpr GPRReg calleeGPR = X86Registers::r8;
+ static constexpr GPRReg valueEntryGPR = X86Registers::r12;
++#elif CPU(PPC64)
++// Six arguments in registers, so that `this` has a volatile register of its own (r9); the count and the
++// callee are the stub temporaries T9 and T10, as on ARM64.
++static constexpr unsigned numberOfArgumentGPRs = 6;
++static constexpr GPRReg thisGPR = PPC64Registers::r9;
++static constexpr GPRReg countGPR = PPC64Registers::r24;
++static constexpr GPRReg calleeGPR = PPC64Registers::r25;
++static constexpr GPRReg valueEntryGPR = PPC64Registers::r26;
+ #endif
+ 
+ #if CPU(X86_64)
+@@ -142,6 +150,8 @@ static_assert([] {
+ static_assert(valueEntryGPR != MacroAssembler::s_scratchRegister && valueEntryGPR == unsavedCalleeSaveGPRs[0]);
+ #elif CPU(ARM64)
+ static_assert(noOverlap(valueEntryGPR, MacroAssembler::dataTempRegister, MacroAssembler::memoryTempRegister));
++#elif CPU(PPC64)
++static_assert(noOverlap(valueEntryGPR, MacroAssembler::dataTempRegister, MacroAssembler::memoryTempRegister) && valueEntryGPR == gprOf(StubRegister::T11));
+ #endif
+ 
+ } } // namespace JSC::AOT
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubDescriptor.h b/Source/JavaScriptCore/aot/stubs/AOTStubDescriptor.h
+index 1348b83820..e416ae50e2 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubDescriptor.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubDescriptor.h
+@@ -41,14 +41,16 @@ enum class StubAxis : uint8_t {
+     SlowPathRecurs = 128,
+ };
+ 
+-enum class StubISA : uint8_t { X86_64 = 1, ARM64 = 2 };
++enum class StubISA : uint8_t { X86_64 = 1, ARM64 = 2, PPC64 = 4 };
+ 
+ #if CPU(ARM64)
+ constexpr StubISA currentStubISA = StubISA::ARM64;
+ #elif CPU(X86_64)
+ constexpr StubISA currentStubISA = StubISA::X86_64;
++#elif CPU(PPC64)
++constexpr StubISA currentStubISA = StubISA::PPC64;
+ #else
+-#error "AOT stubs are generated for ARM64 and x86-64 only"
++#error "AOT stubs are generated for ARM64, x86-64 and PPC64 only"
+ #endif
+ 
+ enum class OperandRegisterChoice : uint8_t { NoChoice, AnyAllocatableRegister, AlternateResults, FewAlternateResults };
+@@ -243,7 +245,7 @@ inline constexpr OptionSet<StubAxis> StubFrameAxis { StubAxis::StubFrame };
+ inline constexpr OptionSet<StubAxis> NeverReturns { StubAxis::NeverReturns };
+ inline constexpr OptionSet<StubAxis> SlowPathRecurs { StubAxis::SlowPathRecurs };
+ 
+-inline constexpr OptionSet<StubISA> AllISAs { StubISA::X86_64, StubISA::ARM64 };
++inline constexpr OptionSet<StubISA> AllISAs { StubISA::X86_64, StubISA::ARM64, StubISA::PPC64 };
+ inline constexpr OptionSet<StubISA> ARM64Only { StubISA::ARM64 };
+ inline constexpr OptionSet<StubISA> X86_64Only { StubISA::X86_64 };
+ inline constexpr OptionSet<StubISA> NoISA { };
+@@ -504,6 +506,8 @@ static_assert(noOverlap(thisGPR, countGPR, calleeGPR, gprOf(StubRegister::T11),
+ static_assert(noOverlap(thisGPR, countGPR, calleeGPR, gprOf(StubRegister::T11), gprOf(StubRegister::EntryT12), gprOf(StubRegister::EntryT13)));
+ #elif CPU(ARM64)
+ static_assert(noOverlap(thisGPR, countGPR, calleeGPR, gprOf(StubRegister::T11), gprOf(StubRegister::T12), gprOf(StubRegister::T13), gprOf(StubRegister::T14), gprOf(StubRegister::T15)));
++#elif CPU(PPC64)
++static_assert(noOverlap(thisGPR, countGPR, calleeGPR, gprOf(StubRegister::T11), gprOf(StubRegister::T12), gprOf(StubRegister::T13), gprOf(StubRegister::T14), gprOf(StubRegister::T15)));
+ #endif
+ 
+ } } // namespace JSC::AOT
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubFrames.h b/Source/JavaScriptCore/aot/stubs/AOTStubFrames.h
+index 478ffc3175..f896db501a 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubFrames.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubFrames.h
+@@ -131,7 +131,7 @@ struct AdapterFrame {
+     } };
+     static constexpr ptrdiff_t offsetOfInstance = -48;
+     static constexpr unsigned saveAreaSize = 64;
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+     static constexpr std::array<SavedRegister, 4> savedRegisters { {
+         { GPRInfo::notCellMaskRegister, -8 },
+         { GPRInfo::numberTagRegister, -16 },
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h b/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
+index 8a2a4646c6..2807f99967 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubRegisters.h
+@@ -29,6 +29,13 @@ static constexpr GPRReg cellCageBaseGPR = X86Registers::r14;
+ static constexpr GPRReg throwWordGPR = X86Registers::r11;
+ static constexpr GPRReg faultCallerLinkGPR = InvalidGPRReg;
+ static constexpr GPRReg registerWrittenAtFaults = X86Registers::r11;
++#elif CPU(PPC64)
++// ELFv2 leaves no volatile register beside the eight argument registers but r11 and r12, which are the
++// MacroAssembler's own. Like ARM64's x16, r11 (dataTempRegister) is what a fault or a throw may write.
++static constexpr GPRReg cellCageBaseGPR = PPC64Registers::r19;
++static constexpr GPRReg throwWordGPR = PPC64Registers::r11;
++static constexpr GPRReg faultCallerLinkGPR = PPC64Registers::r11;
++static constexpr GPRReg registerWrittenAtFaults = faultCallerLinkGPR;
+ #endif
+ 
+ static constexpr unsigned numberOfOperationArgumentGPRs = GPRInfo::numberOfArgumentRegisters;
+@@ -46,6 +53,13 @@ inline constexpr std::array<GPRReg, 0> unsavedCalleeSaveGPRs { };
+ inline constexpr std::array<GPRReg, 6> suspensionClobberedGPRs { ARM64Registers::x19, ARM64Registers::x20, ARM64Registers::x21, ARM64Registers::x22, ARM64Registers::x23, ARM64Registers::x24 };
+ inline constexpr std::array<FPRReg, 8> pinnedFPRsInFrameSavingFunctions { ARM64Registers::q8, ARM64Registers::q9, ARM64Registers::q10, ARM64Registers::q11, ARM64Registers::q12, ARM64Registers::q13, ARM64Registers::q14, ARM64Registers::q15 };
+ static_assert(!(suspensionClobberedGPRs.size() % 2));
++#elif CPU(PPC64)
++// The stub temporaries T9-T15 have no volatile registers to live in, so they take r24-r30: callee-saved in
++// ELFv2 but, as r12 on x86-64, not saved by compiled code. Whatever enters compiled code from C saves them.
++inline constexpr std::array<GPRReg, 7> unsavedCalleeSaveGPRs { PPC64Registers::r24, PPC64Registers::r25, PPC64Registers::r26, PPC64Registers::r27, PPC64Registers::r28, PPC64Registers::r29, PPC64Registers::r30 };
++inline constexpr std::array<GPRReg, 4> suspensionClobberedGPRs { PPC64Registers::r14, PPC64Registers::r15, PPC64Registers::r16, PPC64Registers::r17 };
++inline constexpr std::array<FPRReg, 8> pinnedFPRsInFrameSavingFunctions { PPC64Registers::f14, PPC64Registers::f15, PPC64Registers::f16, PPC64Registers::f17, PPC64Registers::f18, PPC64Registers::f19, PPC64Registers::f20, PPC64Registers::f21 };
++static_assert(!(suspensionClobberedGPRs.size() % 2));
+ #endif
+ 
+ inline RegisterSet unsavedCalleeSaves() { return RegisterSet::fromIterable(unsavedCalleeSaveGPRs); }
+@@ -134,6 +148,41 @@ constexpr GPRReg gprOf(StubRegister reg)
+         return ARM64Registers::x14;
+     case StubRegister::T15:
+         return ARM64Registers::x15;
++#elif CPU(PPC64)
++    case StubRegister::R0:
++    case StubRegister::A0:
++        return PPC64Registers::r3;
++    case StubRegister::A1:
++        return PPC64Registers::r4;
++    case StubRegister::A2:
++        return PPC64Registers::r5;
++    case StubRegister::A3:
++        return PPC64Registers::r6;
++    case StubRegister::A4:
++        return PPC64Registers::r7;
++    case StubRegister::A5:
++        return PPC64Registers::r8;
++    case StubRegister::A6:
++        return PPC64Registers::r9;
++    case StubRegister::A7:
++        return PPC64Registers::r10;
++    case StubRegister::T9:
++        return PPC64Registers::r24;
++    case StubRegister::T10:
++        return PPC64Registers::r25;
++    case StubRegister::T11:
++    case StubRegister::Operation:
++        return PPC64Registers::r26;
++    case StubRegister::T12:
++    case StubRegister::EntryT12:
++        return PPC64Registers::r27;
++    case StubRegister::T13:
++    case StubRegister::EntryT13:
++        return PPC64Registers::r28;
++    case StubRegister::T14:
++        return PPC64Registers::r29;
++    case StubRegister::T15:
++        return PPC64Registers::r30;
+ #endif
+     }
+     RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
+@@ -143,11 +192,12 @@ inline constexpr unsigned numberOfStubRegisters = static_cast<unsigned>(StubRegi
+ inline constexpr uint8_t noMachineRegister = 0xff;
+ inline constexpr std::array<uint8_t, numberOfStubRegisters> stubRegistersOnX86_64 { 0, 7, 6, 2, 1, 8, 9, noMachineRegister, noMachineRegister, 10, 8, 9, 7, 12, 1, 10, 1, 2, 0 };
+ inline constexpr std::array<uint8_t, numberOfStubRegisters> stubRegistersOnARM64 { 0, 0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 12, 13, 11 };
++inline constexpr std::array<uint8_t, numberOfStubRegisters> stubRegistersOnPPC64 { 3, 3, 4, 5, 6, 7, 8, 9, 10, 24, 25, 26, 27, 28, 29, 30, 27, 28, 26 };
+ 
+ template<typename... Names>
+ constexpr bool areDistinctOnEveryISA(Names... names)
+ {
+-    for (const auto& registers : { stubRegistersOnX86_64, stubRegistersOnARM64 }) {
++    for (const auto& registers : { stubRegistersOnX86_64, stubRegistersOnARM64, stubRegistersOnPPC64 }) {
+         uint32_t seen = 0;
+         for (StubRegister name : { names... }) {
+             uint8_t number = registers[static_cast<unsigned>(name)];
+@@ -166,6 +216,8 @@ static_assert([] {
+     const auto& registers = stubRegistersOnX86_64;
+ #elif CPU(ARM64)
+     const auto& registers = stubRegistersOnARM64;
++#elif CPU(PPC64)
++    const auto& registers = stubRegistersOnPPC64;
+ #endif
+     for (unsigned index = 0; index < numberOfStubRegisters; ++index) {
+         GPRReg reg = gprOf(static_cast<StubRegister>(index));
+@@ -185,6 +237,10 @@ inline constexpr GPRReg leafFunctionGPR = MacroAssembler::s_scratchRegister;
+ inline constexpr GPRReg assertionScratchGPR = ARM64Registers::x12;
+ inline constexpr GPRReg preservingCallImmediateGPR = ARM64Registers::x9;
+ inline constexpr GPRReg leafFunctionGPR = ARM64Registers::x16;
++#elif CPU(PPC64)
++inline constexpr GPRReg assertionScratchGPR = PPC64Registers::r27;
++inline constexpr GPRReg preservingCallImmediateGPR = PPC64Registers::r24;
++inline constexpr GPRReg leafFunctionGPR = PPC64Registers::r11;
+ #endif
+ 
+ constexpr std::span<const GPRReg> alternateResultGPRs()
+@@ -192,7 +248,7 @@ constexpr std::span<const GPRReg> alternateResultGPRs()
+ #if CPU(X86_64)
+     static constexpr GPRReg registers[] = { X86Registers::ecx, X86Registers::edx, X86Registers::ebx, X86Registers::esi, X86Registers::r8, X86Registers::r15 };
+     return registers;
+-#elif CPU(ARM64)
++#else
+     return { };
+ #endif
+ }
+@@ -202,7 +258,7 @@ constexpr std::span<const GPRReg> fewAlternateResultGPRs()
+ #if CPU(X86_64)
+     static constexpr GPRReg registers[] = { X86Registers::ebx, X86Registers::esi, X86Registers::r15 };
+     return registers;
+-#elif CPU(ARM64)
++#else
+     return { };
+ #endif
+ }
+@@ -217,6 +273,13 @@ inline constexpr std::array<GPRReg, 22> allocatableGPRs {
+     ARM64Registers::x19, ARM64Registers::x20, ARM64Registers::x21, ARM64Registers::x22, ARM64Registers::x23, ARM64Registers::x24
+ };
+ inline constexpr GPRReg scratchImmediateGPR = MacroAssembler::memoryTempRegister;
++#elif CPU(PPC64)
++inline constexpr std::array<GPRReg, 19> allocatableGPRs {
++    PPC64Registers::r3, PPC64Registers::r4, PPC64Registers::r5, PPC64Registers::r6, PPC64Registers::r7, PPC64Registers::r8, PPC64Registers::r9, PPC64Registers::r10,
++    PPC64Registers::r24, PPC64Registers::r25, PPC64Registers::r26, PPC64Registers::r27, PPC64Registers::r28, PPC64Registers::r29, PPC64Registers::r30,
++    PPC64Registers::r14, PPC64Registers::r15, PPC64Registers::r16, PPC64Registers::r17
++};
++inline constexpr GPRReg scratchImmediateGPR = MacroAssembler::memoryTempRegister;
+ #endif
+ 
+ inline constexpr StubRegister firstStubOperandRegister = StubRegister::R0;
+@@ -231,7 +294,7 @@ inline constexpr StubRegister scratchBesideShortStubImmediate = StubRegister::T1
+ #endif
+ #if CPU(X86_64)
+ inline constexpr StubRegister copyEndOffsetRegister = StubRegister::T10;
+-#elif CPU(ARM64)
++#else
+ inline constexpr StubRegister copyEndOffsetRegister = StubRegister::T14;
+ #endif
+ 
+@@ -257,6 +320,17 @@ static_assert(gprOf(StubRegister::A3) == GPRInfo::argumentGPR3 && gprOf(StubRegi
+ static_assert(gprOf(StubRegister::A6) == GPRInfo::argumentGPR6 && gprOf(StubRegister::A7) == GPRInfo::argumentGPR7);
+ static_assert(assertionScratchGPR == gprOf(StubRegister::T12) && preservingCallImmediateGPR == gprOf(stubImmediateRegister));
+ static_assert(faultCallerLinkGPR == MacroAssembler::dataTempRegister && leafFunctionGPR == MacroAssembler::dataTempRegister);
++#elif CPU(PPC64)
++static_assert(gprOf(StubRegister::A6) == GPRInfo::argumentGPR6 && gprOf(StubRegister::A7) == GPRInfo::argumentGPR7);
++static_assert(assertionScratchGPR == gprOf(StubRegister::T12) && preservingCallImmediateGPR == gprOf(stubImmediateRegister));
++static_assert(faultCallerLinkGPR == MacroAssembler::dataTempRegister && leafFunctionGPR == MacroAssembler::dataTempRegister);
++static_assert([] {
++    for (unsigned index = static_cast<unsigned>(StubRegister::T9); index <= static_cast<unsigned>(StubRegister::T15); ++index) {
++        if (std::ranges::find(unsavedCalleeSaveGPRs, gprOf(static_cast<StubRegister>(index))) == unsavedCalleeSaveGPRs.end())
++            return false;
++    }
++    return true;
++}());
+ #endif
+ static_assert([] {
+     for (unsigned index = 0; index < numberOfOperationArgumentGPRs; ++index) {
+diff --git a/Source/JavaScriptCore/aot/support/AOTLimits.h b/Source/JavaScriptCore/aot/support/AOTLimits.h
+index b570108a3f..e8f7725aaf 100644
+--- a/Source/JavaScriptCore/aot/support/AOTLimits.h
++++ b/Source/JavaScriptCore/aot/support/AOTLimits.h
+@@ -18,9 +18,11 @@ using LimitID = Wire::LimitID;
+ using Stage = Wire::Stage;
+ using StatisticID = Wire::StatisticID;
+ 
+-static_assert(isARM64() || isX86_64());
++static_assert(isARM64() || isX86_64() || isPPC64());
+ static_assert(LimitID { } == LimitID::None);
+ 
++// The schema knows ARM64 and x86-64. A PPC64 host takes ARM64's limits: the same word size and, for what the
++// run time reads, the same values.
+ constexpr Architecture hostArchitecture() { return isX86_64() ? Architecture::X86_64 : Architecture::ARM64; }
+ 
+ constexpr uint64_t defaultLimitValue(LimitID limit, Architecture architecture)
+diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+index 066bc42324..e980fa7524 100644
+--- a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+@@ -5513,6 +5513,31 @@ public:
+         return CodePtr<resultTag>(PPC64Assembler::readCallTarget(call.dataLocation()));
+     }
+ 
++#if ENABLE(AOT)
++    // Numbers and words of an ahead-of-time compiled image, known once the image is linked.
++
++    // lis dest, 0; ori dest, dest, 0: a 32-bit number, zero-extended once ori fills the low half.
++    // setRelocationNumber needs the high half to be at most 0x7fff for lis not to sign-extend it, so a
++    // number of 2^31 or more takes oris on a cleared register instead: the pair is always li 0 / oris / ori.
++    Label moveNumber32WithPatch(RegisterID dest)
++    {
++        RELEASE_ASSERT(dest != PPC64Registers::r0 && dest != stackPointerRegister);
++        Label start = label();
++        m_assembler.li(dest, 0);
++        m_assembler.oris(dest, dest, 0);
++        m_assembler.ori(dest, dest, 0);
++        return start;
++    }
++
++    // Images are not yet compiled for PPC64, so there is nothing to link: an image of another processor is
++    // refused before its code is read. The relocations come with the image back end.
++    [[nodiscard]] static bool applyRelocation(RelocationKind, std::span<uint8_t>, size_t, size_t)
++    {
++        RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("Ahead-of-time compiled images are not yet supported on PPC64");
++        return false;
++    }
++#endif
++
+     friend class LinkBuffer;
+     template<PtrTag tag>
+     static void linkCall(void* code, Call call, CodePtr<tag> function)
+diff --git a/Source/JavaScriptCore/runtime/Options.cpp b/Source/JavaScriptCore/runtime/Options.cpp
+index 522deafa79..8b32b46262 100644
+--- a/Source/JavaScriptCore/runtime/Options.cpp
++++ b/Source/JavaScriptCore/runtime/Options.cpp
+@@ -833,10 +833,12 @@ double Options::sizeClassProgressionWithAOT()
+ 
+ static void applyCompiledCodeDefaults()
+ {
+-#if ENABLE(AOT)
++#if ENABLE(AOT) && !CPU(PPC64)
+     if (Options::aotImagePath())
+         Options::useAOT() = true;
+ #else
++    // PPC64 builds the run time of compiled code, but nothing compiles an image for it yet:
++    // what runs one refuses with AOT_NOT_YET_ON_PPC64().
+     Options::useAOT() = false;
+ #endif
+     if (!Options::runsCompiledImage())
+diff --git a/Source/WTF/wtf/PlatformEnable.h b/Source/WTF/wtf/PlatformEnable.h
+index 63af962d47..cf2ad34933 100644
+--- a/Source/WTF/wtf/PlatformEnable.h
++++ b/Source/WTF/wtf/PlatformEnable.h
+@@ -816,7 +816,7 @@
+ #endif
+ 
+ #if !defined(ENABLE_AOT)
+-#if ENABLE(FTL_JIT) && (CPU(ARM64) || CPU(X86_64)) && (OS(DARWIN) || OS(LINUX) || OS(FREEBSD) || OS(WINDOWS))
++#if ENABLE(FTL_JIT) && (((CPU(ARM64) || CPU(X86_64)) && (OS(DARWIN) || OS(LINUX) || OS(FREEBSD) || OS(WINDOWS))) || (CPU(PPC64) && OS(LINUX)))
+ #define ENABLE_AOT 1
+ #else
+ #define ENABLE_AOT 0
