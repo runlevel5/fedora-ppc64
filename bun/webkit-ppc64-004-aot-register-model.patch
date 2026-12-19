@@ -16,8 +16,9 @@ compiled for PPC64 yet.
  .../aot/stubs/AOTStubRegisters.h              | 82 ++++++++++++++++++-
  Source/JavaScriptCore/aot/support/AOTLimits.h |  4 +-
  .../assembler/MacroAssemblerPPC64.h           | 25 ++++++
+ Source/JavaScriptCore/runtime/Options.cpp     |  4 +-
  Source/WTF/wtf/PlatformEnable.h               |  2 +-
- 9 files changed, 128 insertions(+), 11 deletions(-)
+ 10 files changed, 131 insertions(+), 12 deletions(-)
 
 diff --git a/Source/JavaScriptCore/aot/builtins/AOTBuiltinTable.h b/Source/JavaScriptCore/aot/builtins/AOTBuiltinTable.h
 index 619f347185..f2170225dc 100644
@@ -347,6 +348,24 @@ index 066bc42324..e980fa7524 100644
      friend class LinkBuffer;
      template<PtrTag tag>
      static void linkCall(void* code, Call call, CodePtr<tag> function)
+diff --git a/Source/JavaScriptCore/runtime/Options.cpp b/Source/JavaScriptCore/runtime/Options.cpp
+index 522deafa79..8b32b46262 100644
+--- a/Source/JavaScriptCore/runtime/Options.cpp
++++ b/Source/JavaScriptCore/runtime/Options.cpp
+@@ -833,10 +833,12 @@ double Options::sizeClassProgressionWithAOT()
+ 
+ static void applyCompiledCodeDefaults()
+ {
+-#if ENABLE(AOT)
++#if ENABLE(AOT) && !CPU(PPC64)
+     if (Options::aotImagePath())
+         Options::useAOT() = true;
+ #else
++    // PPC64 builds the run time of compiled code, but nothing compiles an image for it yet:
++    // what runs one refuses with AOT_NOT_YET_ON_PPC64().
+     Options::useAOT() = false;
+ #endif
+     if (!Options::runsCompiledImage())
 diff --git a/Source/WTF/wtf/PlatformEnable.h b/Source/WTF/wtf/PlatformEnable.h
 index 63af962d47..cf2ad34933 100644
 --- a/Source/WTF/wtf/PlatformEnable.h
