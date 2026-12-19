@@ -1,0 +1,708 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 19 Dec 2026 19:23:07 +1100
+Subject: [PATCH] PPC64: build the JIT with the fork's 1.5 additions
+
+- Put the hunks that the fuzzy apply misplaced back where they belong
+  (DataViewData::key(), Air's register pools and FP spill widths, the
+  B3 helpers).
+- CPUFeatureSet: the Power ISA 3.0 and 3.1 levels, collected from the
+  host; the supports*(CPUFeatureSet) queries.
+- The Air *OnFlags opcodes: a compare sets CR0 (signed) and CR1
+  (unsigned), and the consumer reads the field its condition needs.
+- Inline caches: replaceWithCall writes a call slot, and the IC stub
+  prologue sizes.
+- reserveJumpsToLink; LinkBuffer does not record linked sites (AOT).
+- The image-only code (YarrCodeGenerator, BBQ's jump table in an
+  image) is left out: PPC64 has no ENABLE(AOT).
+- The sampling profiler's back-chain walker and the wasm frame code
+  follow the reworked APIs.
+---
+ Source/JavaScriptCore/CMakeLists.txt          |  29 +++--
+ .../assembler/CPUFeatureSet.cpp               |   2 +-
+ .../JavaScriptCore/assembler/CPUFeatureSet.h  |  16 +++
+ .../JavaScriptCore/assembler/LinkBuffer.cpp   |   9 ++
+ .../assembler/MacroAssemblerPPC64.cpp         |  10 ++
+ .../assembler/MacroAssemblerPPC64.h           | 106 ++++++++++++++++++
+ .../JavaScriptCore/assembler/PPC64Assembler.h |  19 ++++
+ Source/JavaScriptCore/b3/B3CCallValue.h       |   5 +-
+ Source/JavaScriptCore/b3/B3LowerToAir.cpp     |   8 +-
+ .../b3/air/AirAllocateRegistersByGreedy.cpp   |  38 +++----
+ Source/JavaScriptCore/b3/air/AirCode.cpp      |  18 +--
+ .../bytecode/InlineCacheCompiler.h            |   4 +-
+ Source/JavaScriptCore/dfg/DFGDataViewData.h   |  12 ++
+ Source/JavaScriptCore/dfg/DFGNode.h           |  12 --
+ .../runtime/SamplingProfiler.cpp              |  13 ++-
+ Source/JavaScriptCore/wasm/WasmBBQJIT64.cpp   |   7 ++
+ Source/JavaScriptCore/wasm/WasmOperations.cpp |   2 +-
+ .../JavaScriptCore/yarr/YarrCodeGenerator.cpp |   6 +
+ .../JavaScriptCore/yarr/YarrSharedRoutines.h  |   5 +
+ 19 files changed, 259 insertions(+), 62 deletions(-)
+
+diff --git a/Source/JavaScriptCore/CMakeLists.txt b/Source/JavaScriptCore/CMakeLists.txt
+index 798d929c25..d41964cad4 100644
+--- a/Source/JavaScriptCore/CMakeLists.txt
++++ b/Source/JavaScriptCore/CMakeLists.txt
+@@ -379,11 +379,24 @@ if (NOT ENABLE_JIT)
+     endif ()
+ endif ()
+ 
++# The PPC64 backends of offlineasm and of the Air opcode generator exist only in the Ruby
++# generators, which take the same arguments as the TypeScript ones.
++if (WTF_CPU_PPC64LE AND NOT ENABLE_C_LOOP)
++    if (NOT Ruby_EXECUTABLE)
++        message(FATAL_ERROR "The PPC64 offlineasm backend needs Ruby.")
++    endif ()
++    set(OFFLINE_ASM_RUNNER ${Ruby_EXECUTABLE})
++    set(OFFLINE_ASM_SCRIPT_SUFFIX rb)
++else ()
++    set(OFFLINE_ASM_RUNNER ${BUN_EXECUTABLE})
++    set(OFFLINE_ASM_SCRIPT_SUFFIX ts)
++endif ()
++
+ add_custom_command(
+     OUTPUT ${JavaScriptCore_DERIVED_SOURCES_DIR}/AirOpcode.h ${JavaScriptCore_DERIVED_SOURCES_DIR}/AirOpcodeGenerated.h
+     MAIN_DEPENDENCY ${JAVASCRIPTCORE_DIR}/b3/air/AirOpcode.opcodes
+-    DEPENDS ${JAVASCRIPTCORE_DIR}/b3/air/opcode_generator.ts
+-    COMMAND ${BUN_EXECUTABLE} ${JAVASCRIPTCORE_DIR}/b3/air/opcode_generator.ts ${JAVASCRIPTCORE_DIR}/b3/air/AirOpcode.opcodes VERBATIM
++    DEPENDS ${JAVASCRIPTCORE_DIR}/b3/air/opcode_generator.${OFFLINE_ASM_SCRIPT_SUFFIX}
++    COMMAND ${OFFLINE_ASM_RUNNER} ${JAVASCRIPTCORE_DIR}/b3/air/opcode_generator.${OFFLINE_ASM_SCRIPT_SUFFIX} ${JAVASCRIPTCORE_DIR}/b3/air/AirOpcode.opcodes VERBATIM
+     WORKING_DIRECTORY ${JavaScriptCore_DERIVED_SOURCES_DIR}
+ )
+ 
+@@ -394,16 +407,16 @@ list(APPEND JavaScriptCore_HEADERS
+ 
+ add_custom_command(
+     OUTPUT ${JavaScriptCore_DERIVED_SOURCES_DIR}/LLIntDesiredSettings.h
+-    MAIN_DEPENDENCY ${JAVASCRIPTCORE_DIR}/offlineasm/generate_settings_extractor.ts
++    MAIN_DEPENDENCY ${JAVASCRIPTCORE_DIR}/offlineasm/generate_settings_extractor.${OFFLINE_ASM_SCRIPT_SUFFIX}
+     DEPENDS ${LLINT_ASM} ${OFFLINE_ASM} ${JavaScriptCore_DERIVED_SOURCES_DIR}/InitBytecodes.asm
+-    COMMAND ${BUN_EXECUTABLE} ${JAVASCRIPTCORE_DIR}/offlineasm/generate_settings_extractor.ts -I${JavaScriptCore_DERIVED_SOURCES_DIR}/ ${OFFLINE_ASM_INCLUDE_DIRS} ${JAVASCRIPTCORE_DIR}/llint/LowLevelInterpreter.asm ${JavaScriptCore_DERIVED_SOURCES_DIR}/LLIntDesiredSettings.h ${OFFLINE_ASM_BACKEND} ${OFFLINE_ASM_ARGS}
++    COMMAND ${OFFLINE_ASM_RUNNER} ${JAVASCRIPTCORE_DIR}/offlineasm/generate_settings_extractor.${OFFLINE_ASM_SCRIPT_SUFFIX} -I${JavaScriptCore_DERIVED_SOURCES_DIR}/ ${OFFLINE_ASM_INCLUDE_DIRS} ${JAVASCRIPTCORE_DIR}/llint/LowLevelInterpreter.asm ${JavaScriptCore_DERIVED_SOURCES_DIR}/LLIntDesiredSettings.h ${OFFLINE_ASM_BACKEND} ${OFFLINE_ASM_ARGS}
+     VERBATIM)
+ 
+ add_custom_command(
+     OUTPUT ${JavaScriptCore_DERIVED_SOURCES_DIR}/LLIntDesiredOffsets.h
+-    MAIN_DEPENDENCY ${JAVASCRIPTCORE_DIR}/offlineasm/generate_offset_extractor.ts
++    MAIN_DEPENDENCY ${JAVASCRIPTCORE_DIR}/offlineasm/generate_offset_extractor.${OFFLINE_ASM_SCRIPT_SUFFIX}
+     DEPENDS LLIntSettingsExtractor ${LLINT_ASM} ${OFFLINE_ASM} ${JavaScriptCore_DERIVED_SOURCES_DIR}/InitBytecodes.asm ${JavaScriptCore_DERIVED_SOURCES_DIR}/AirOpcode.h ${JavaScriptCore_DERIVED_SOURCES_DIR}/WasmOps.h
+-    COMMAND ${BUN_EXECUTABLE} ${JAVASCRIPTCORE_DIR}/offlineasm/generate_offset_extractor.ts -I${JavaScriptCore_DERIVED_SOURCES_DIR}/ ${OFFLINE_ASM_INCLUDE_DIRS} ${JAVASCRIPTCORE_DIR}/llint/LowLevelInterpreter.asm $<TARGET_FILE:LLIntSettingsExtractor> ${JavaScriptCore_DERIVED_SOURCES_DIR}/LLIntDesiredOffsets.h ${OFFLINE_ASM_BACKEND} ${BUILD_VARIANTS} ${OFFLINE_ASM_ARGS}
++    COMMAND ${OFFLINE_ASM_RUNNER} ${JAVASCRIPTCORE_DIR}/offlineasm/generate_offset_extractor.${OFFLINE_ASM_SCRIPT_SUFFIX} -I${JavaScriptCore_DERIVED_SOURCES_DIR}/ ${OFFLINE_ASM_INCLUDE_DIRS} ${JAVASCRIPTCORE_DIR}/llint/LowLevelInterpreter.asm $<TARGET_FILE:LLIntSettingsExtractor> ${JavaScriptCore_DERIVED_SOURCES_DIR}/LLIntDesiredOffsets.h ${OFFLINE_ASM_BACKEND} ${BUILD_VARIANTS} ${OFFLINE_ASM_ARGS}
+     VERBATIM)
+ 
+ # JSCBuiltins
+@@ -545,9 +558,9 @@ endif ()
+ 
+ add_custom_command(
+     OUTPUT ${JavaScriptCore_DERIVED_SOURCES_DIR}/${LLIntOutput}
+-    MAIN_DEPENDENCY ${JAVASCRIPTCORE_DIR}/offlineasm/asm.ts
++    MAIN_DEPENDENCY ${JAVASCRIPTCORE_DIR}/offlineasm/asm.${OFFLINE_ASM_SCRIPT_SUFFIX}
+     DEPENDS LLIntOffsetsExtractor ${LLINT_ASM} ${OFFLINE_ASM} ${JavaScriptCore_DERIVED_SOURCES_DIR}/InitBytecodes.asm
+-    COMMAND ${CMAKE_COMMAND} -E env CMAKE_CXX_COMPILER_ID=${CMAKE_CXX_COMPILER_ID} GCC_OFFLINEASM_SOURCE_MAP=${GCC_OFFLINEASM_SOURCE_MAP} ${BUN_EXECUTABLE} ${JAVASCRIPTCORE_DIR}/offlineasm/asm.ts -I${JavaScriptCore_DERIVED_SOURCES_DIR}/ ${OFFLINE_ASM_INCLUDE_DIRS} ${JAVASCRIPTCORE_DIR}/llint/LowLevelInterpreter.asm $<TARGET_FILE:LLIntOffsetsExtractor> ${JavaScriptCore_DERIVED_SOURCES_DIR}/${LLIntOutput} ${BUILD_VARIANTS} ${OFFLINE_ASM_ARGS} ${OFFLINE_ASM_FORMAT_ARGS}
++    COMMAND ${CMAKE_COMMAND} -E env CMAKE_CXX_COMPILER_ID=${CMAKE_CXX_COMPILER_ID} GCC_OFFLINEASM_SOURCE_MAP=${GCC_OFFLINEASM_SOURCE_MAP} ${OFFLINE_ASM_RUNNER} ${JAVASCRIPTCORE_DIR}/offlineasm/asm.${OFFLINE_ASM_SCRIPT_SUFFIX} -I${JavaScriptCore_DERIVED_SOURCES_DIR}/ ${OFFLINE_ASM_INCLUDE_DIRS} ${JAVASCRIPTCORE_DIR}/llint/LowLevelInterpreter.asm $<TARGET_FILE:LLIntOffsetsExtractor> ${JavaScriptCore_DERIVED_SOURCES_DIR}/${LLIntOutput} ${BUILD_VARIANTS} ${OFFLINE_ASM_ARGS} ${OFFLINE_ASM_FORMAT_ARGS}
+     COMMAND ${CMAKE_COMMAND} -E touch_nocreate ${JavaScriptCore_DERIVED_SOURCES_DIR}/${LLIntOutput}
+     WORKING_DIRECTORY ${JavaScriptCore_DERIVED_SOURCES_DIR}
+     VERBATIM)
+diff --git a/Source/JavaScriptCore/assembler/CPUFeatureSet.cpp b/Source/JavaScriptCore/assembler/CPUFeatureSet.cpp
+index 0a6953a240..291542f234 100644
+--- a/Source/JavaScriptCore/assembler/CPUFeatureSet.cpp
++++ b/Source/JavaScriptCore/assembler/CPUFeatureSet.cpp
+@@ -14,7 +14,7 @@ namespace JSC {
+ 
+ static CPUFeatureSet computeHostFeatures()
+ {
+-#if ENABLE(ASSEMBLER) && (CPU(X86_64) || CPU(ARM64))
++#if ENABLE(ASSEMBLER) && (CPU(X86_64) || CPU(ARM64) || CPU(PPC64))
+     return MacroAssembler::collectCPUFeatures();
+ #else
+     return CPUFeatureSet::buildTarget();
+diff --git a/Source/JavaScriptCore/assembler/CPUFeatureSet.h b/Source/JavaScriptCore/assembler/CPUFeatureSet.h
+index 676c94e951..12c92ee7d3 100644
+--- a/Source/JavaScriptCore/assembler/CPUFeatureSet.h
++++ b/Source/JavaScriptCore/assembler/CPUFeatureSet.h
+@@ -130,6 +130,22 @@
+     macro(SHA3, JSC_BUILD_TARGET_HAS_SHA3) \
+     macro(DotProd, JSC_BUILD_TARGET_HAS_DOTPROD)
+ 
++#elif CPU(PPC64)
++// Power ISA levels beyond the POWER8 (2.07) baseline.
++#if defined(_ARCH_PWR9)
++#define JSC_BUILD_TARGET_HAS_ISA3_00 1
++#else
++#define JSC_BUILD_TARGET_HAS_ISA3_00 0
++#endif
++#if defined(_ARCH_PWR10)
++#define JSC_BUILD_TARGET_HAS_ISA3_1 1
++#else
++#define JSC_BUILD_TARGET_HAS_ISA3_1 0
++#endif
++#define FOR_EACH_CPU_FEATURE(macro) \
++    macro(ISA3_00, JSC_BUILD_TARGET_HAS_ISA3_00) \
++    macro(ISA3_1, JSC_BUILD_TARGET_HAS_ISA3_1)
++
+ #else
+ 
+ #define FOR_EACH_CPU_FEATURE(macro)
+diff --git a/Source/JavaScriptCore/assembler/LinkBuffer.cpp b/Source/JavaScriptCore/assembler/LinkBuffer.cpp
+index abec32a777..b34c2315be 100644
+--- a/Source/JavaScriptCore/assembler/LinkBuffer.cpp
++++ b/Source/JavaScriptCore/assembler/LinkBuffer.cpp
+@@ -482,6 +482,14 @@ void LinkBuffer::copyCompactAndLinkCode(MacroAssembler& macroAssembler, JITCompi
+         if (m_hasBranchOutOfReach) [[unlikely]]
+             continue;
+ #endif
++#if CPU(PPC64)
++        // Recording linked sites (AOT images) is implemented for x86_64 and ARM64 only.
++        RELEASE_ASSERT(!m_records);
++        if (shouldCopyDirectlyToJITRegion)
++            MacroAssembler::link<memcpyRepatch>(linkRecord, outData + linkRecord.from(), location, target);
++        else
++            MacroAssembler::link<jitMemcpyRepatch>(linkRecord, outData + linkRecord.from(), location, target);
++#else
+         BranchEncoding encoding;
+         if (shouldCopyDirectlyToJITRegion)
+             encoding = MacroAssembler::link<memcpyRepatch>(linkRecord, outData + linkRecord.from(), location, target);
+@@ -489,6 +497,7 @@ void LinkBuffer::copyCompactAndLinkCode(MacroAssembler& macroAssembler, JITCompi
+             encoding = MacroAssembler::link<jitMemcpyRepatch>(linkRecord, outData + linkRecord.from(), location, target);
+         if (m_records) [[unlikely]]
+             didLinkRecord(linkRecord, to, encoding);
++#endif
+     }
+ 
+     size_t compactSize = writePtr + initialSize - sizeOfIslands - readPtr;
+diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.cpp b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.cpp
+index b2d44017b2..628727b1e1 100644
+--- a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.cpp
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.cpp
+@@ -57,6 +57,16 @@ unsigned MacroAssemblerPPC64::isaLevel()
+     return std::min(hardwareLevel, Options::maximumPPC64ISALevel());
+ }
+ 
++CPUFeatureSet MacroAssemblerPPC64::collectCPUFeatures()
++{
++    CPUFeatureSet features;
++    if (isaLevel() >= 300)
++        features = features.with(CPUFeature::ISA3_00);
++    if (isaLevel() >= 310)
++        features = features.with(CPUFeature::ISA3_1);
++    return features;
++}
++
+ using namespace PPC64Registers;
+ 
+ #if COMPILER(GCC_COMPATIBLE)
+diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+index 7875cfcbb9..066bc42324 100644
+--- a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+@@ -30,6 +30,7 @@
+ #if ENABLE(ASSEMBLER) && CPU(PPC64)
+ 
+ #include <JavaScriptCore/AbstractMacroAssembler.h>
++#include <JavaScriptCore/CPUFeatureSet.h>
+ #include <JavaScriptCore/PPC64Assembler.h>
+ #include <limits>
+ #include <JavaScriptCore/SIMDInfo.h>
+@@ -116,6 +117,14 @@ public:
+     static constexpr RegisterID linkRegister = PPC64Registers::r0;
+ 
+     static bool supportsFloatingPointRounding() { return true; } // frip/frim/friz + xsrdpic
++    static constexpr bool supportsFloatingPointRounding(CPUFeatureSet) { return true; }
++
++    // The host's ISA level as a CPUFeatureSet. The code generators below still
++    // test the host's level (supportsISA3_00() and supportsISA3_1()), so a
++    // feature set is only honoured when it is the host's.
++    JS_EXPORT_PRIVATE static CPUFeatureSet collectCPUFeatures();
++    static constexpr bool supportsFloat16(CPUFeatureSet features) { return features.contains(CPUFeature::ISA3_00); }
++    static constexpr bool supportsFloatingPointMinMax(CPUFeatureSet features) { return features.contains(CPUFeature::ISA3_00); }
+     // Power ISA level beyond the POWER8 (2.07) baseline, from AT_HWCAP2 and
+     // capped by Options::maximumPPC64ISALevel() so POWER9/POWER10 machines can
+     // also exercise the older sequences. Every instruction newer than 2.07 is
+@@ -3383,6 +3392,95 @@ public:
+             m_assembler.isel(dest, whenNotTaken, whenTaken, bits.bi);
+     }
+ 
++    // ------------------------------------------------------------------
++    // Compares that only set the condition flags (Air's *OnFlags opcodes),
++    // for a later branchOnFlags or moveConditionallyOnFlags64.
++    //
++    // A PPC64 compare is signed or unsigned, but the consumer names its
++    // condition only later, so these do both: the signed compare sets CR0 and
++    // the unsigned one CR1, and the consumer reads the field its condition
++    // needs (flagsBranchBits). Both fields are volatile in ELFv2, and Air keeps
++    // the pair adjacent (/effects). A test sets both from the masked value
++    // compared with zero, so that Equal, NotEqual, LessThan and
++    // GreaterThanOrEqual read Zero, NonZero, Signed and PositiveOrZero.
++    // ------------------------------------------------------------------
++
++    static constexpr uint32_t unsignedFlagsField = 1;
++
++    static BranchBits flagsBranchBits(RelationalCondition cond)
++    {
++        BranchBits bits = branchBitsFor(cond);
++        if (isUnsignedCondition(cond))
++            bits.bi += 4 * unsignedFlagsField;
++        return bits;
++    }
++
++    RegisterID immediateForFlags(RegisterID left, int64_t value)
++    {
++        RegisterID scratch = left == dataTempRegister ? memoryTempRegister : dataTempRegister;
++        moveImmToScratch(value, scratch);
++        return scratch;
++    }
++
++    void compareOnFlags32(RegisterID left, RegisterID right)
++    {
++        m_assembler.cmpw(0, left, right);
++        m_assembler.cmplw(unsignedFlagsField, left, right);
++    }
++    void compareOnFlags32(RegisterID left, TrustedImm32 right)
++    {
++        compareOnFlags32(left, immediateForFlags(left, right.m_value));
++    }
++    void compareOnFlags64(RegisterID left, RegisterID right)
++    {
++        m_assembler.cmpd(0, left, right);
++        m_assembler.cmpld(unsignedFlagsField, left, right);
++    }
++    void compareOnFlags64(RegisterID left, TrustedImm32 right)
++    {
++        compareOnFlags64(left, immediateForFlags(left, right.m_value));
++    }
++
++    void testOnFlags32(RegisterID value, RegisterID mask)
++    {
++        m_assembler.and_(dataTempRegister, value, mask);
++        m_assembler.cmpwi(0, dataTempRegister, 0);
++        m_assembler.cmplwi(unsignedFlagsField, dataTempRegister, 0);
++    }
++    void testOnFlags32(RegisterID value, TrustedImm32 mask)
++    {
++        RegisterID maskRegister = value == memoryTempRegister ? dataTempRegister : memoryTempRegister;
++        moveImmToScratch(mask.m_value, maskRegister);
++        testOnFlags32(value, maskRegister);
++    }
++    void testOnFlags64(RegisterID value, RegisterID mask)
++    {
++        m_assembler.and_(dataTempRegister, value, mask);
++        m_assembler.cmpdi(0, dataTempRegister, 0);
++        m_assembler.cmpldi(unsignedFlagsField, dataTempRegister, 0);
++    }
++    void testOnFlags64(RegisterID value, TrustedImm32 mask)
++    {
++        RegisterID maskRegister = value == memoryTempRegister ? dataTempRegister : memoryTempRegister;
++        moveImmToScratch(mask.m_value, maskRegister);
++        testOnFlags64(value, maskRegister);
++    }
++
++    Jump branchOnFlags(RelationalCondition cond)
++    {
++        BranchBits bits = flagsBranchBits(cond);
++        return Jump(m_assembler.emitUnlinkedBranch(bits.bo, bits.bi));
++    }
++
++    void moveConditionallyOnFlags64(RelationalCondition cond, RegisterID src, RegisterID dest)
++    {
++        emitSelect(flagsBranchBits(cond), src, dest, dest);
++    }
++    void moveConditionallyOnFlags64(RelationalCondition cond, RegisterID thenCase, RegisterID elseCase, RegisterID dest)
++    {
++        emitSelect(flagsBranchBits(cond), thenCase, elseCase, dest);
++    }
++
+     template<typename CompareEmitter>
+     void moveConditionallyImpl(BranchBits bits, RegisterID thenCase, RegisterID elseCase, RegisterID dest, const CompareEmitter& emitCompareFn)
+     {
+@@ -3744,6 +3842,7 @@ public:
+     }
+ 
+     static bool supportsCountPopulation() { return true; }
++    static constexpr bool supportsCountPopulation(CPUFeatureSet) { return true; }
+     // The FP temp is part of the shared signature (ARM64 needs a vector
+     // register for its cnt/addv sequence); PPC64 has a direct instruction.
+     void countPopulation32(RegisterID src, RegisterID dest, FPRegisterID)
+@@ -5380,6 +5479,13 @@ public:
+     {
+         PPC64Assembler::replaceWithJump(instructionStart.dataLocation(), destination.dataLocation());
+     }
++    template<PtrTag startTag, PtrTag destTag>
++    static void replaceWithCall(CodeLocationLabel<startTag> instructionStart, CodeLocationLabel<destTag> destination)
++    {
++        PPC64Assembler::replaceWithCall(instructionStart.dataLocation(), destination.dataLocation());
++    }
++    static constexpr ptrdiff_t callReplacementSize() { return PPC64Assembler::callReplacementSize(); }
++    static constexpr ptrdiff_t jumpReplacementSize() { return PPC64Assembler::jumpReplacementSize(); }
+     template<PtrTag tag>
+     static void replaceWithVMHalt(CodeLocationLabel<tag> instructionStart)
+     {
+diff --git a/Source/JavaScriptCore/assembler/PPC64Assembler.h b/Source/JavaScriptCore/assembler/PPC64Assembler.h
+index b47f9e1c49..266c395bf7 100644
+--- a/Source/JavaScriptCore/assembler/PPC64Assembler.h
++++ b/Source/JavaScriptCore/assembler/PPC64Assembler.h
+@@ -2573,6 +2573,8 @@ public:
+         bool m_isThunk;
+     };
+ 
++    void reserveJumpsToLink(size_t count) { m_jumpsToLink.reserveCapacity(count); }
++
+     Vector<LinkRecord, 0, UnsafeVectorOverflow>& jumpsToLink() LIFETIME_BOUND
+     {
+         std::ranges::sort(m_jumpsToLink, { }, &LinkRecord::from);
+@@ -2907,6 +2909,23 @@ public:
+         cacheFlush(location, JUMP_SLOT_INSNS * sizeof(uint32_t));
+     }
+ 
++    // Writes a call slot (see applyCallSlot) at where, which returns to
++    // where + callReplacementSize(). Inline caches use it to call their stub
++    // from the end of the inline code (PropertyInlineCache::rewireStubAsCallInAccess).
++    // The slot materializes the target in the assembler's scratch register,
++    // which nothing keeps live across the call.
++    static void replaceWithCall(void* where, void* to)
++    {
++        uint32_t* location = static_cast<uint32_t*>(where);
++        RELEASE_ASSERT(roundUpToMultipleOf<sizeof(uint32_t)>(location) == location);
++        applyCallSlot(location, to);
++        cacheFlush(location, JUMP_SLOT_INSNS * sizeof(uint32_t));
++    }
++    static constexpr ptrdiff_t callReplacementSize() { return JUMP_SLOT_INSNS * sizeof(uint32_t); }
++    // replaceWithJump writes a single b when the target is in reach, and the
++    // full slot otherwise: callers must leave room for the full slot.
++    static constexpr ptrdiff_t jumpReplacementSize() { return JUMP_SLOT_INSNS * sizeof(uint32_t); }
++
+     // There is deliberately no revertJumpReplacementToPatch: nothing in JSC
+     // reverts a replaceWithJump at a branchPtrWithPatch site any more, and a
+     // correct one would have to be told the destination register (after the
+diff --git a/Source/JavaScriptCore/b3/B3CCallValue.h b/Source/JavaScriptCore/b3/B3CCallValue.h
+index 12f85ea0d4..d84addf461 100644
+--- a/Source/JavaScriptCore/b3/B3CCallValue.h
++++ b/Source/JavaScriptCore/b3/B3CCallValue.h
+@@ -71,6 +71,9 @@ private:
+     {
+         RELEASE_ASSERT(numChildren() >= 1);
+     }
++
++};
++
+ #if CPU(PPC64)
+ // ELFv2 has the caller extend a narrow integer argument by its C type. A B3 CCall
+ // only knows B3 types, so Air's CCallSpecial sign-extends every Int32 argument,
+@@ -89,8 +92,6 @@ constexpr bool cCallArgumentIsUnsigned32()
+ }
+ #endif
+ 
+-};
+-
+ } // namespace JSC::B3
+ 
+ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+diff --git a/Source/JavaScriptCore/b3/B3LowerToAir.cpp b/Source/JavaScriptCore/b3/B3LowerToAir.cpp
+index 331f124e6c..08e7fea3a4 100644
+--- a/Source/JavaScriptCore/b3/B3LowerToAir.cpp
++++ b/Source/JavaScriptCore/b3/B3LowerToAir.cpp
+@@ -240,10 +240,6 @@ public:
+                         dataLog("    ", inst, "\n");
+                 }
+             }
+-    // On PPC64 a scalar f32 lives in an FPR in double format, while an f32x4
+-    // lane is single format, so f32x4 lane 0 is not the scalar register.
+-    static constexpr bool scalarFloatIsDoubleFormat() { return isPPC64(); }
+-
+ 
+             finishAppendingInstructions(m_blockToBlock[block]);
+         }
+@@ -259,6 +255,10 @@ public:
+     }
+ 
+ private:
++    // On PPC64 a scalar f32 lives in an FPR in double format, while an f32x4
++    // lane is single format, so f32x4 lane 0 is not the scalar register.
++    static constexpr bool scalarFloatIsDoubleFormat() { return isPPC64(); }
++
+     void insertBlockEntryClobbers()
+     {
+         if (!m_procedure.hasEverAdded(Patchpoint))
+diff --git a/Source/JavaScriptCore/b3/air/AirAllocateRegistersByGreedy.cpp b/Source/JavaScriptCore/b3/air/AirAllocateRegistersByGreedy.cpp
+index 340eabc0af..44f3a68272 100644
+--- a/Source/JavaScriptCore/b3/air/AirAllocateRegistersByGreedy.cpp
++++ b/Source/JavaScriptCore/b3/air/AirAllocateRegistersByGreedy.cpp
+@@ -3161,25 +3161,6 @@ private:
+ 
+         BasicBlock* blockAfter = nullptr;
+         for (size_t blockIndex = m_code.size(); blockIndex--;) {
+-#if CPU(PPC64)
+-        // FP spill slots that some instruction reads. The width rule below only
+-        // protects readers; a slot nothing reads (say the slot of a dead result
+-        // of a call returning many values) may be written in place at any width,
+-        // and must be, or every such result needs a register at the same time.
+-        HashSet<StackSlot*> fpSlotsRead;
+-        if constexpr (bank == FP) {
+-            for (BasicBlock* block : m_code) {
+-                for (Inst& inst : *block) {
+-                    inst.forEachArg([&] (Arg& arg, Arg::Role role, Bank argBank, Width) {
+-                        if (argBank != FP || !arg.isTmp() || arg.isReg() || !Arg::isAnyUse(role))
+-                            return;
+-                        if (StackSlot* slot = spillSlot<bank>(arg.tmp()))
+-                            fpSlotsRead.add(slot);
+-                    });
+-                }
+-            }
+-        }
+-#endif
+             BasicBlock* block = m_code[blockIndex];
+             if (!block)
+                 continue;
+@@ -7098,6 +7079,25 @@ private:
+         }
+         m_newlySpilledTmps.shrink(0);
+ 
++#if CPU(PPC64)
++        // FP spill slots that some instruction reads. The width rule below only
++        // protects readers; a slot nothing reads (say the slot of a dead result
++        // of a call returning many values) may be written in place at any width,
++        // and must be, or every such result needs a register at the same time.
++        HashSet<StackSlot*> fpSlotsRead;
++        if constexpr (bank == FP) {
++            for (BasicBlock* block : m_code) {
++                for (Inst& inst : *block) {
++                    inst.forEachArg([&] (Arg& arg, Arg::Role role, Bank argBank, Width) {
++                        if (argBank != FP || !arg.isTmp() || arg.isReg() || !Arg::isAnyUse(role))
++                            return;
++                        if (StackSlot* slot = spillSlot<bank>(arg.tmp()))
++                            fpSlotsRead.add(slot);
++                    });
++                }
++            }
++        }
++#endif
+         for (unsigned ordinal : mentioningInsts.takeInOrder()) {
+             {
+                 BasicBlock* block = m_code[m_instBlockIndex[ordinal]];
+diff --git a/Source/JavaScriptCore/b3/air/AirCode.cpp b/Source/JavaScriptCore/b3/air/AirCode.cpp
+index 6998ba68bc..798152e909 100644
+--- a/Source/JavaScriptCore/b3/air/AirCode.cpp
++++ b/Source/JavaScriptCore/b3/air/AirCode.cpp
+@@ -83,6 +83,15 @@ Code::Code(Procedure& proc)
+         weakRandom.emplace();
+     forEachBank(
+         [&](Bank bank) {
++            Vector<Reg> volatileRegs;
++            Vector<Reg> fullCalleeSaveRegs;
++            Vector<Reg> calleeSaveRegs;
++            RegisterSet all = bank == GP ? RegisterSet::allGPRs() : RegisterSet::allFPRs();
++            all.exclude(RegisterSet::stackRegisters());
++            all.exclude(RegisterSet::reservedHardwareRegisters());
++#if ENABLE(RETURN_ADDRESS_SIGNING)
++            all.remove(extendedOffsetAddrRegister());
++#endif
+ #if CPU(PPC64)
+             // ELFv2 makes f14-f31 callee-saved, but JSC only models f14-f21 as
+             // VM callee-saves, and no C-to-VM entry saves f22-f31. An exception
+@@ -112,15 +121,6 @@ Code::Code(Procedure& proc)
+                 all.remove(GPRInfo::nonPreservedNonArgumentGPR1);
+             } else
+                 all.remove(MacroAssembler::fpTempRegister);
+-#endif
+-            Vector<Reg> volatileRegs;
+-            Vector<Reg> fullCalleeSaveRegs;
+-            Vector<Reg> calleeSaveRegs;
+-            RegisterSet all = bank == GP ? RegisterSet::allGPRs() : RegisterSet::allFPRs();
+-            all.exclude(RegisterSet::stackRegisters());
+-            all.exclude(RegisterSet::reservedHardwareRegisters());
+-#if ENABLE(RETURN_ADDRESS_SIGNING)
+-            all.remove(extendedOffsetAddrRegister());
+ #endif
+             auto calleeSave = RegisterSet::calleeSaveRegisters();
+             calleeSave.exclude(m_policy.registers.unsavedCalleeSaves);
+diff --git a/Source/JavaScriptCore/bytecode/InlineCacheCompiler.h b/Source/JavaScriptCore/bytecode/InlineCacheCompiler.h
+index ca4d87c161..3d9b3ffa47 100644
+--- a/Source/JavaScriptCore/bytecode/InlineCacheCompiler.h
++++ b/Source/JavaScriptCore/bytecode/InlineCacheCompiler.h
+@@ -448,7 +448,9 @@ static constexpr size_t stackSizeInBytesAfterICStubPrologue = 0;
+ static constexpr size_t prologueSizeInBytesICStub = 0;
+ static constexpr size_t stackSizeInBytesAfterICStubPrologue = 0;
+ #elif CPU(PPC64)
+-static constexpr size_t prologueSizeInBytesDataIC = 0;
++// The return address stays in LR, as on ARM64.
++static constexpr size_t prologueSizeInBytesICStub = 0;
++static constexpr size_t stackSizeInBytesAfterICStubPrologue = 0;
+ #elif CPU(RISCV64)
+ static constexpr size_t prologueSizeInBytesICStub = 0;
+ static constexpr size_t stackSizeInBytesAfterICStubPrologue = 0;
+diff --git a/Source/JavaScriptCore/dfg/DFGDataViewData.h b/Source/JavaScriptCore/dfg/DFGDataViewData.h
+index aeca7bd5c7..10c8d4e54a 100644
+--- a/Source/JavaScriptCore/dfg/DFGDataViewData.h
++++ b/Source/JavaScriptCore/dfg/DFGDataViewData.h
+@@ -42,6 +42,18 @@ struct DataViewData {
+         };
+         uint64_t asQuadWord;
+     };
++
++    // The fields as one integer in the low bits, independent of byte order. AbstractHeap keeps
++    // only the low 48 bits of a payload, which on big-endian would drop byteSize and isSigned
++    // from asQuadWord.
++    uint64_t key() const
++    {
++        return static_cast<uint64_t>(byteSize)
++            | static_cast<uint64_t>(isSigned) << 8
++            | static_cast<uint64_t>(isResizable) << 16
++            | static_cast<uint64_t>(isFloatingPoint) << 24
++            | static_cast<uint64_t>(static_cast<uint8_t>(isLittleEndian)) << 32;
++    }
+ };
+ static_assert(sizeof(DataViewData) == sizeof(uint64_t));
+ 
+diff --git a/Source/JavaScriptCore/dfg/DFGNode.h b/Source/JavaScriptCore/dfg/DFGNode.h
+index 5e805d35ca..1ae1988b36 100644
+--- a/Source/JavaScriptCore/dfg/DFGNode.h
++++ b/Source/JavaScriptCore/dfg/DFGNode.h
+@@ -158,18 +158,6 @@ struct NewArrayWithSpeciesData {
+         };
+         uint64_t asQuadWord;
+     };
+-
+-    // The fields as one integer in the low bits, independent of byte order. AbstractHeap keeps
+-    // only the low 48 bits of a payload, which on big-endian would drop byteSize and isSigned
+-    // from asQuadWord.
+-    uint64_t key() const
+-    {
+-        return static_cast<uint64_t>(byteSize)
+-            | static_cast<uint64_t>(isSigned) << 8
+-            | static_cast<uint64_t>(isResizable) << 16
+-            | static_cast<uint64_t>(isFloatingPoint) << 24
+-            | static_cast<uint64_t>(static_cast<uint8_t>(isLittleEndian)) << 32;
+-    }
+ };
+ static_assert(sizeof(IndexingType) <= sizeof(uint8_t));
+ static_assert(sizeof(ArrayMode) <= sizeof(unsigned));
+diff --git a/Source/JavaScriptCore/runtime/SamplingProfiler.cpp b/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
+index 05a7faca40..95300062b5 100644
+--- a/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
++++ b/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
+@@ -559,7 +559,7 @@ public:
+     typedef FrameWalker Base;
+ 
+     BackChainCFrameWalker(VM& vm, void* stackPointer, void* linkRegister, CallFrame* callFrame, const AbstractLocker* executableAllocatorLocker, const AbstractLocker& codeBlockSetLocker, const AbstractLocker& machineThreadsLocker)
+-        : Base(vm, callFrame, codeBlockSetLocker, machineThreadsLocker)
++        : Base(vm, callFrame, stackPointer, codeBlockSetLocker, machineThreadsLocker)
+         , m_stackPointer(static_cast<uint8_t*>(stackPointer))
+         , m_executableAllocatorLocker(executableAllocatorLocker)
+     {
+@@ -586,7 +586,7 @@ public:
+                     bailOut();
+                 break;
+             }
+-            if (callerStackPointer <= stackPointer || !isValidStackPointer(callerStackPointer) || !isValidFramePointer(callerStackPointer + 16)) {
++            if (callerStackPointer <= stackPointer || !isValidStackPointer(callerStackPointer) || !isValidFramePointer(std::bit_cast<CallFrame*>(callerStackPointer + 16))) {
+                 bailOut();
+                 break;
+             }
+@@ -623,7 +623,7 @@ private:
+ 
+     bool isValidStackPointer(uint8_t* stackPointer)
+     {
+-        return !(std::bit_cast<uintptr_t>(stackPointer) & 15) && isValidFramePointer(stackPointer);
++        return !(std::bit_cast<uintptr_t>(stackPointer) & 15) && isValidFramePointer(std::bit_cast<CallFrame*>(stackPointer));
+     }
+ 
+     void bailOut()
+@@ -721,7 +721,6 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
+             CallFrame* callFrame;
+             void* machinePC;
+ #if CPU(PPC64)
+-            void* machineStackPointer;
+             void* machineLinkRegister;
+ #endif
+             bool topFrameIsLLInt = false;
+@@ -738,7 +737,6 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
+                 machineStackPointer = MachineContext::stackPointer(registers);
+                 callFrame = static_cast<CallFrame*>(machineFrame);
+ #if CPU(PPC64)
+-                machineStackPointer = MachineContext::stackPointer(registers);
+                 machineLinkRegister = MachineContext::linkRegister(registers).untaggedPtr();
+ #endif
+                 auto instructionPointer = MachineContext::instructionPointer(registers);
+@@ -806,7 +804,12 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
+             } else
+ #endif
+             if (Options::sampleCCode()) {
++#if CPU(PPC64)
++                UNUSED_VARIABLE(machineFrame);
++                BackChainCFrameWalker walker(m_vm, topFrameIsCCode ? machineStackPointer : nullptr, machineLinkRegister, callFrame, executableAllocatorLocker ? &*executableAllocatorLocker : nullptr, codeBlockSetLocker, machineThreadsLocker);
++#else
+                 CFrameWalker walker(m_vm, machineFrame, callFrame, machineStackPointer, codeBlockSetLocker, machineThreadsLocker);
++#endif
+                 walkSize = walker.walk(m_currentFrames, didRunOutOfVectorSpace);
+                 wasValidWalk = walker.wasValidWalk();
+             } else {
+diff --git a/Source/JavaScriptCore/wasm/WasmBBQJIT64.cpp b/Source/JavaScriptCore/wasm/WasmBBQJIT64.cpp
+index c965be29f0..40a20d2c25 100644
+--- a/Source/JavaScriptCore/wasm/WasmBBQJIT64.cpp
++++ b/Source/JavaScriptCore/wasm/WasmBBQJIT64.cpp
+@@ -5542,6 +5542,12 @@ void BBQJIT::emitSwitchToInstanceOf(GPRReg importableFunction)
+ // wasmScratchGPR holds the index of an entry. The table follows the jump, and an entry is the distance from the start of the table to its target.
+ MacroAssembler::Label BBQJIT::emitJumpThroughTableInImage(unsigned numberOfEntries)
+ {
++#if CPU(PPC64)
++    // Code for an image only, and PPC64 has no ENABLE(AOT).
++    UNUSED_PARAM(numberOfEntries);
++    RELEASE_ASSERT_NOT_REACHED();
++    return { };
++#else
+     GPRReg table = m_jit.scratchRegister();
+     MacroAssembler::Label site = m_jit.movePCRelativeAddress(table, PCRelativeReach::Near);
+     m_jit.load32SignedExtendTo64(BaseIndex(table, wasmScratchGPR, MacroAssembler::TimesFour), wasmScratchGPR);
+@@ -5556,6 +5562,7 @@ MacroAssembler::Label BBQJIT::emitJumpThroughTableInImage(unsigned numberOfEntri
+         RELEASE_ASSERT(isInReach);
+     });
+     return start;
++#endif
+ }
+ 
+ void BBQJIT::linkTableInImage(MacroAssembler::Label table, Vector<Box<CCallHelpers::Label>>&& targets)
+diff --git a/Source/JavaScriptCore/wasm/WasmOperations.cpp b/Source/JavaScriptCore/wasm/WasmOperations.cpp
+index d5e0f86630..e0f8b9480f 100644
+--- a/Source/JavaScriptCore/wasm/WasmOperations.cpp
++++ b/Source/JavaScriptCore/wasm/WasmOperations.cpp
+@@ -164,7 +164,7 @@ JSC_DEFINE_JIT_OPERATION(operationJSToWasmEntryWrapperBuildFrame, JSToWasmCallee
+ 
+             if (type.isI32() || type.isF32())
+                 value = static_cast<uint64_t>(static_cast<uint32_t>(value));
+-            if (type.isF32() && wasmFrameConvention.params[i].location.isFPR())
++            if (type.isF32() && location.isFPR())
+                 value = f32FPRSlotBits(std::bit_cast<float>(static_cast<uint32_t>(value)));
+             *access.operator()<uint64_t>(registerSpace, dst) = value;
+         }
+diff --git a/Source/JavaScriptCore/yarr/YarrCodeGenerator.cpp b/Source/JavaScriptCore/yarr/YarrCodeGenerator.cpp
+index 14fa3384ae..92116feb6b 100644
+--- a/Source/JavaScriptCore/yarr/YarrCodeGenerator.cpp
++++ b/Source/JavaScriptCore/yarr/YarrCodeGenerator.cpp
+@@ -3,6 +3,12 @@
+  * SPDX-License-Identifier: BSD-2-Clause
+  */
+ 
++#include "config.h"
++
++// The image code of the generator is for ENABLE(AOT), which PPC64 does not
++// have, and its searches are written for x86_64 and ARM64.
++#if !CPU(PPC64)
+ // The generator of YarrJIT.cpp, compiled a second time: it takes a policy and a way of addressing, so that its code can lie in an image.
+ #define YARR_FOR_IMAGE 1
+ #include "YarrJIT.cpp"
++#endif
+diff --git a/Source/JavaScriptCore/yarr/YarrSharedRoutines.h b/Source/JavaScriptCore/yarr/YarrSharedRoutines.h
+index 556b5ca1c3..28dd101f1d 100644
+--- a/Source/JavaScriptCore/yarr/YarrSharedRoutines.h
++++ b/Source/JavaScriptCore/yarr/YarrSharedRoutines.h
+@@ -84,6 +84,11 @@ static constexpr GPRReg areCanonicallyEquivalentCanonicalModeArgReg = X86Registe
+ 
+ // The thunk code assumes that we return the result to areCanonicallyEquivalentCharArgReg.
+ static_assert(areCanonicallyEquivalentCharArgReg == GPRInfo::returnValueGPR);
++#elif CPU(PPC64)
++// As in YarrJIT.cpp.
++static constexpr GPRReg areCanonicallyEquivalentCharArgReg = PPC64Registers::r8; // regT0
++static constexpr GPRReg areCanonicallyEquivalentPattCharArgReg = PPC64Registers::r9; // regT1
++static constexpr GPRReg areCanonicallyEquivalentCanonicalModeArgReg = PPC64Registers::r26; // regUnicodeInputAndTrail
+ #endif
+ #endif
+ 

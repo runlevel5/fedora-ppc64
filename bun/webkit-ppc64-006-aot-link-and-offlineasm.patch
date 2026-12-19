@@ -1,0 +1,479 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sun, 20 Dec 2026 00:01:15 +1100
+Subject: [PATCH] PPC64: link AOT, and lower what LowLevelInterpreterAOT.asm
+ uses
+
+The machine back end of AOT gets a PPC64 file whose functions refuse
+until it is written. The image variant of the Yarr generator builds
+for PPC64. AOT_MUST_TAIL_CALL is a plain call on PPC64, where clang
+cannot promise a tail call that may need another TOC. offlineasm
+lowers bcd2i, multiplies by large immediates, and add-and-branch with
+a memory destination.
+---
+ Source/JavaScriptCore/aot/Sources.txt         |  1 +
+ .../builtins/AOTMapSetBuiltinOperations.cpp   |  4 +-
+ .../aot/builtins/AOTMathBuiltinOperations.cpp |  4 +-
+ .../aot/machine/AOTMachineTargetPPC64.cpp     | 53 +++++++++++++++++++
+ .../aot/runtime/AOTClassOperations.cpp        |  8 +--
+ .../aot/runtime/AOTCompactTable.cpp           |  4 +-
+ .../aot/runtime/AOTOperationScope.h           |  2 +-
+ .../aot/runtime/AOTPropertyOperations.cpp     |  2 +-
+ .../aot/runtime/AOTStringOperations.cpp       | 30 +++++------
+ Source/JavaScriptCore/offlineasm/ppc64.rb     | 35 +++++++++++-
+ .../JavaScriptCore/yarr/YarrCodeGenerator.cpp |  2 -
+ Source/JavaScriptCore/yarr/YarrJIT.cpp        |  4 +-
+ Source/WTF/wtf/Compiler.h                     | 12 +++++
+ 13 files changed, 128 insertions(+), 33 deletions(-)
+ create mode 100644 Source/JavaScriptCore/aot/machine/AOTMachineTargetPPC64.cpp
+
+diff --git a/Source/JavaScriptCore/aot/Sources.txt b/Source/JavaScriptCore/aot/Sources.txt
+index 38ebc25adc..53763452d7 100644
+--- a/Source/JavaScriptCore/aot/Sources.txt
++++ b/Source/JavaScriptCore/aot/Sources.txt
+@@ -295,6 +295,7 @@ aot/machine/AOTMachineScan.cpp
+ aot/machine/AOTMachineSinking.cpp
+ aot/machine/AOTMachineSlots.cpp
+ aot/machine/AOTMachineTargetARM64.cpp
++aot/machine/AOTMachineTargetPPC64.cpp
+ aot/machine/AOTMachineTargetX86_64.cpp
+ aot/machine/AOTMachineTestsOfPhis.cpp
+ aot/machine/AOTMachineThreadJumps.cpp
+diff --git a/Source/JavaScriptCore/aot/builtins/AOTMapSetBuiltinOperations.cpp b/Source/JavaScriptCore/aot/builtins/AOTMapSetBuiltinOperations.cpp
+index b31a0f5ef9..31a168e4b9 100644
+--- a/Source/JavaScriptCore/aot/builtins/AOTMapSetBuiltinOperations.cpp
++++ b/Source/JavaScriptCore/aot/builtins/AOTMapSetBuiltinOperations.cpp
+@@ -753,7 +753,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTMapClear, void, (Instance* instance, JSCell
+ {
+     if (CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
+         return { nullptr };
+-    [[clang::musttail]] return clearMapGeneric(instance, collection);
++    AOT_MUST_TAIL_CALL return clearMapGeneric(instance, collection);
+ }
+ 
+ static OperationReturnType<void> JIT_OPERATION_ATTRIBUTES clearMapGeneric(Instance* instance, JSCell* collection)
+@@ -767,7 +767,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTSetClear, void, (Instance* instance, JSCell
+ {
+     if (CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
+         return { nullptr };
+-    [[clang::musttail]] return clearSetGeneric(instance, collection);
++    AOT_MUST_TAIL_CALL return clearSetGeneric(instance, collection);
+ }
+ 
+ static OperationReturnType<void> JIT_OPERATION_ATTRIBUTES clearSetGeneric(Instance* instance, JSCell* collection)
+diff --git a/Source/JavaScriptCore/aot/builtins/AOTMathBuiltinOperations.cpp b/Source/JavaScriptCore/aot/builtins/AOTMathBuiltinOperations.cpp
+index c4de33a1db..5bce1c848c 100644
+--- a/Source/JavaScriptCore/aot/builtins/AOTMathBuiltinOperations.cpp
++++ b/Source/JavaScriptCore/aot/builtins/AOTMathBuiltinOperations.cpp
+@@ -154,7 +154,7 @@ extern "C" double AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTParseInt8(const
+         if (std::optional<double> value = valueOfFewDigits(unsafeMakeSpan(characters, length)))
+             return *value;
+     }
+-    [[clang::musttail]] return parseInt8Slow(characters, length, radix);
++    AOT_MUST_TAIL_CALL return parseInt8Slow(characters, length, radix);
+ }
+ 
+ extern "C" double AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTParseInt16(const char16_t* characters, uint32_t length, int32_t radix)
+@@ -171,7 +171,7 @@ extern "C" double AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTStringToNumber8(
+ {
+     if (std::optional<double> value = numberOfShortText(unsafeMakeSpan(characters, length)))
+         return *value;
+-    [[clang::musttail]] return stringToNumber8Slow(characters, length);
++    AOT_MUST_TAIL_CALL return stringToNumber8Slow(characters, length);
+ }
+ 
+ extern "C" double AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTStringToNumber16(const char16_t* characters, uint32_t length)
+diff --git a/Source/JavaScriptCore/aot/machine/AOTMachineTargetPPC64.cpp b/Source/JavaScriptCore/aot/machine/AOTMachineTargetPPC64.cpp
+new file mode 100644
+index 0000000000..9edd846625
+--- /dev/null
++++ b/Source/JavaScriptCore/aot/machine/AOTMachineTargetPPC64.cpp
+@@ -0,0 +1,53 @@
++/*
++ * Copyright (C) 2026 Oven, Inc. All rights reserved.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++#include "AOTMachineTarget.h"
++
++#if ENABLE(AOT) && CPU(PPC64)
++
++#include "AOTMachineEncoder.h"
++#include "AOTMachineFrame.h"
++
++// The machine back end for PPC64: what the register allocator asks of the target, how frames are set up and torn down,
++// and how each step is encoded. It is not written yet, and PPC64 refuses to compile images until it is
++// (Bun__AOT__hasCompiler()), so none of this is reached.
++
++namespace JSC { namespace AOT { namespace Machine {
++
++RegisterFile registerFileFor(const ProcedureTraits&) { AOT_NOT_YET_ON_PPC64(); }
++RegisterMask pinnedRegisters() { AOT_NOT_YET_ON_PPC64(); }
++std::optional<PinnedConstant> findPinnedConstant(uint64_t) { AOT_NOT_YET_ON_PPC64(); }
++std::span<const uint64_t> bitsOfPinnedConstants() { AOT_NOT_YET_ON_PPC64(); }
++bool acceptsImmediate(const Operation&, unsigned, const Operation&) { AOT_NOT_YET_ON_PPC64(); }
++bool isEncodableBitImmediate(Width, int64_t) { AOT_NOT_YET_ON_PPC64(); }
++bool acceptsMemoryOperand(const Operation&, unsigned) { AOT_NOT_YET_ON_PPC64(); }
++bool acceptsMemoryDestination(const Operation&) { AOT_NOT_YET_ON_PPC64(); }
++bool isEncodableArithmeticConstant(int64_t) { AOT_NOT_YET_ON_PPC64(); }
++bool isEncodableIndexedAddress(Width, unsigned, IndexExtension, int32_t) { AOT_NOT_YET_ON_PPC64(); }
++bool isEncodableScaledSum(unsigned, IndexExtension) { AOT_NOT_YET_ON_PPC64(); }
++bool scaledSumAcceptsBase(const Operation&) { AOT_NOT_YET_ON_PPC64(); }
++unsigned numberOfScratchGPRsOf(const ProcedureTraits&, const Operation&) { AOT_NOT_YET_ON_PPC64(); }
++uint32_t trapReach() { AOT_NOT_YET_ON_PPC64(); }
++
++void emitFrameSetup(CCallHelpers&, const Procedure&, SetupMayStopFunction) { AOT_NOT_YET_ON_PPC64(); }
++void emitFrameTeardown(CCallHelpers&, const Frame&) { AOT_NOT_YET_ON_PPC64(); }
++void emitCalleeSaveRestore(CCallHelpers&, const Frame&) { AOT_NOT_YET_ON_PPC64(); }
++
++MacroAssembler::JumpList Encoder::branchOn(const Test&, bool) { AOT_NOT_YET_ON_PPC64(); }
++MacroAssembler::Jump Encoder::jumpOnOverflow(bool) { AOT_NOT_YET_ON_PPC64(); }
++void Encoder::encodeBranchInMemory(Block*, const Step&) { AOT_NOT_YET_ON_PPC64(); }
++void Encoder::encodeComparison(const Step&) { AOT_NOT_YET_ON_PPC64(); }
++void Encoder::encodeFence() { AOT_NOT_YET_ON_PPC64(); }
++void Encoder::encodeInteger(const Step&) { AOT_NOT_YET_ON_PPC64(); }
++void Encoder::encodeLoad(const Step&) { AOT_NOT_YET_ON_PPC64(); }
++void Encoder::encodeNumber(const Step&) { AOT_NOT_YET_ON_PPC64(); }
++void Encoder::encodeSelect(const Step&) { AOT_NOT_YET_ON_PPC64(); }
++void Encoder::encodeStore(const Step&) { AOT_NOT_YET_ON_PPC64(); }
++bool Encoder::tryEncodePairOfStores(const Step&, const Step&) { AOT_NOT_YET_ON_PPC64(); }
++
++} } } // namespace JSC::AOT::Machine
++
++#endif // ENABLE(AOT) && CPU(PPC64)
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTClassOperations.cpp b/Source/JavaScriptCore/aot/runtime/AOTClassOperations.cpp
+index 868b6067f2..671a421a59 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTClassOperations.cpp
++++ b/Source/JavaScriptCore/aot/runtime/AOTClassOperations.cpp
+@@ -110,7 +110,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetConstructPrototype, JSCell*, (Instance*
+         if (JSObject* prototype = instance->state->objects->classes.tryReadPrototypePropertyAtRememberedPlace(target.asCell())) [[likely]]
+             return { prototype, nullptr };
+     }
+-    [[clang::musttail]] return getConstructPrototypeByLookup(instance, newTarget);
++    AOT_MUST_TAIL_CALL return getConstructPrototypeByLookup(instance, newTarget);
+ }
+ 
+ static OperationReturnType<JSCell*> JIT_OPERATION_ATTRIBUTES getConstructPrototypeByLookup(Instance* instance, EncodedJSValue newTarget)
+@@ -171,7 +171,7 @@ static ALWAYS_INLINE JSObject* tryCreateThisInline(VM& vm, Structure* structure)
+ JSC_DEFINE_JIT_OPERATION(operationAOTCreateThis, JSCell*, (Instance* instance, JSCell* constructor, JSCell* newTarget))
+ {
+     if (constructor != newTarget) [[unlikely]]
+-        [[clang::musttail]] return createThisOfOtherNewTarget(instance, constructor, newTarget);
++        AOT_MUST_TAIL_CALL return createThisOfOtherNewTarget(instance, constructor, newTarget);
+     VM& vm = *instance->vm;
+     Structure* structure = rememberedStructureOfThis(vm, newTarget, newTarget);
+     if (!structure)
+@@ -180,7 +180,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTCreateThis, JSCell*, (Instance* instance, J
+         if (JSObject* object = tryCreateThisInline(vm, structure)) [[likely]]
+             return { object, nullptr };
+     }
+-    [[clang::musttail]] return createThisSlow(instance, constructor, newTarget);
++    AOT_MUST_TAIL_CALL return createThisSlow(instance, constructor, newTarget);
+ }
+ 
+ static OperationReturnType<JSCell*> JIT_OPERATION_ATTRIBUTES createThisOfOtherNewTarget(Instance* instance, JSCell* constructor, JSCell* newTarget)
+@@ -190,7 +190,7 @@ static OperationReturnType<JSCell*> JIT_OPERATION_ATTRIBUTES createThisOfOtherNe
+         if (JSObject* object = tryCreateThisInline(vm, structure)) [[likely]]
+             return { object, nullptr };
+     }
+-    [[clang::musttail]] return createThisSlow(instance, constructor, newTarget);
++    AOT_MUST_TAIL_CALL return createThisSlow(instance, constructor, newTarget);
+ }
+ 
+ static OperationReturnType<JSCell*> JIT_OPERATION_ATTRIBUTES createThisSlow(Instance* instance, JSCell* constructor, JSCell* newTarget)
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTCompactTable.cpp b/Source/JavaScriptCore/aot/runtime/AOTCompactTable.cpp
+index c79c2fc18e..37f485408b 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTCompactTable.cpp
++++ b/Source/JavaScriptCore/aot/runtime/AOTCompactTable.cpp
+@@ -2200,7 +2200,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTMapGet, EncodedJSValue, (Instance* instance
+     case CompactTable::QuickLookup::Unknown:
+         break;
+     }
+-    [[clang::musttail]] return findInCollectionGeneric<Entry::operationAOTMapGet>(instance, map, lookupKey);
++    AOT_MUST_TAIL_CALL return findInCollectionGeneric<Entry::operationAOTMapGet>(instance, map, lookupKey);
+ }
+ 
+ JSC_DEFINE_JIT_OPERATION(operationAOTMapHas, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey))
+@@ -2210,7 +2210,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTMapHas, EncodedJSValue, (Instance* instance
+     JSValue value;
+     if (auto lookup = tryFindSubstringQuickly(asObject(map), JSValue::decode(lookupKey), true, value); lookup != CompactTable::QuickLookup::Unknown)
+         return { JSValue::encode(jsBoolean(lookup == CompactTable::QuickLookup::Found)), nullptr };
+-    [[clang::musttail]] return findInCollectionGeneric<Entry::operationAOTMapHas>(instance, map, lookupKey);
++    AOT_MUST_TAIL_CALL return findInCollectionGeneric<Entry::operationAOTMapHas>(instance, map, lookupKey);
+ }
+ 
+ template<typename CharacterType>
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h b/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h
+index 385a55304d..4a7be4886e 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h
++++ b/Source/JavaScriptCore/aot/runtime/AOTOperationScope.h
+@@ -38,7 +38,7 @@ namespace JSC { namespace AOT {
+ #define AOT_FRAME_RECORD_OF_THIS_FUNCTION() std::bit_cast<JSC::CallerFrameAndPC*>(__builtin_frame_address(0))
+ #endif
+ 
+-#define AOT_MUST_TAIL_CALL [[clang::musttail]]
++// AOT_MUST_TAIL_CALL comes from wtf/Compiler.h.
+ 
+ #if ASSERT_ENABLED
+ class NoCollectionGuard {
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTPropertyOperations.cpp b/Source/JavaScriptCore/aot/runtime/AOTPropertyOperations.cpp
+index 62485963fb..44d38699c1 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTPropertyOperations.cpp
++++ b/Source/JavaScriptCore/aot/runtime/AOTPropertyOperations.cpp
+@@ -754,7 +754,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTHasExtraProperty, size_t, (Instanc
+         if (std::optional<bool> lists = instance->state->objects->keyOrders.rememberedWhetherOrderLists(object->shape(), orderWord & orderAndCountMask, key)) [[likely]]
+             return *lists;
+     }
+-    [[clang::musttail]] return hasExtraPropertyByLookup(instance, cell, key);
++    AOT_MUST_TAIL_CALL return hasExtraPropertyByLookup(instance, cell, key);
+ }
+ 
+ } } // namespace JSC::AOT
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTStringOperations.cpp b/Source/JavaScriptCore/aot/runtime/AOTStringOperations.cpp
+index 1dbf6431d5..bf998d568f 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTStringOperations.cpp
++++ b/Source/JavaScriptCore/aot/runtime/AOTStringOperations.cpp
+@@ -608,10 +608,10 @@ static NEVER_INLINE size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES findCharacter8After
+ extern "C" size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTStringFindCharacter8(const Latin1Character* characters, uint32_t length, uint32_t character, uint32_t start)
+ {
+     if (start >= length || length - start < latin1Stride || character > maxLatin1Character) [[unlikely]]
+-        [[clang::musttail]] return findCharacter8WithinStride(characters, length, character, start);
++        AOT_MUST_TAIL_CALL return findCharacter8WithinStride(characters, length, character, start);
+     if (auto found = SIMD::findFirstNonZeroIndex(compareLatin1Stride(characters + start, character)))
+         return static_cast<size_t>(start) + *found;
+-    [[clang::musttail]] return findCharacter8AfterFirstStride(characters, length, character, start);
++    AOT_MUST_TAIL_CALL return findCharacter8AfterFirstStride(characters, length, character, start);
+ }
+ 
+ extern "C" size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTStringFindCharacter16(const char16_t* characters, uint32_t length, uint32_t character, uint32_t start)
+@@ -668,10 +668,10 @@ extern "C" size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTStringReverseFin
+ {
+     uint32_t end = endOfReverseSearch(length, position);
+     if (position < 0 || end < latin1Stride || character > maxLatin1Character) [[unlikely]]
+-        [[clang::musttail]] return reverseFindCharacter8WithinStride(characters, length, character, position);
++        AOT_MUST_TAIL_CALL return reverseFindCharacter8WithinStride(characters, length, character, position);
+     if (auto found = SIMD::findLastNonZeroIndex(compareLatin1Stride(characters + end - latin1Stride, character)))
+         return static_cast<size_t>(end - latin1Stride) + *found;
+-    [[clang::musttail]] return reverseFindCharacter8BeforeLastStride(characters, length, character, position);
++    AOT_MUST_TAIL_CALL return reverseFindCharacter8BeforeLastStride(characters, length, character, position);
+ }
+ 
+ extern "C" size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTStringReverseFindCharacter16(const char16_t* characters, uint32_t length, uint32_t character, int32_t position)
+@@ -1321,7 +1321,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringHasAt, size_t, (Instance* instance, J
+             return { flatStringHasAt(*base, *argument, position), nullptr };
+         }
+     }
+-    [[clang::musttail]] return stringHasAtGeneric(instance, string, other, position);
++    AOT_MUST_TAIL_CALL return stringHasAtGeneric(instance, string, other, position);
+ }
+ 
+ static ALWAYS_INLINE std::optional<size_t> tryFindInFlatString(JSCell* string, JSCell* other, uint32_t start)
+@@ -1377,7 +1377,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringIndexOfFrom, size_t, (Instance* insta
+     static_assert(notFound == static_cast<size_t>(-1));
+     if (std::optional<size_t> found = tryFindInFlatString(string, other, startPosition)) [[likely]]
+         return { *found, nullptr };
+-    [[clang::musttail]] return stringIndexOfFromGeneric(instance, string, other, startPosition);
++    AOT_MUST_TAIL_CALL return stringIndexOfFromGeneric(instance, string, other, startPosition);
+ }
+ 
+ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES stringIncludesGeneric(Instance* instance, JSCell* string, JSCell* other)
+@@ -1404,7 +1404,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringIncludes, EncodedJSValue, (Instance*
+ {
+     if (std::optional<size_t> found = tryFindInFlatString(string, other, 0)) [[likely]]
+         return { JSValue::encode(jsBoolean(*found != notFound)), nullptr };
+-    [[clang::musttail]] return stringIncludesGeneric(instance, string, other);
++    AOT_MUST_TAIL_CALL return stringIncludesGeneric(instance, string, other);
+ }
+ 
+ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES stringEndsWithGeneric(Instance* instance, JSCell* string, JSCell* other)
+@@ -1430,7 +1430,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringEndsWith, EncodedJSValue, (Instance*
+             return { JSValue::encode(jsBoolean(otherLength <= length && flatStringHasAt(*base, *argument, length - otherLength))), nullptr };
+         }
+     }
+-    [[clang::musttail]] return stringEndsWithGeneric(instance, string, other);
++    AOT_MUST_TAIL_CALL return stringEndsWithGeneric(instance, string, other);
+ }
+ 
+ static NEVER_INLINE OperationReturnType<size_t> JIT_OPERATION_ATTRIBUTES stringLastIndexOfGeneric(Instance* instance, JSCell* cell, JSCell* otherCell, int32_t position)
+@@ -1467,7 +1467,7 @@ static NEVER_INLINE OperationReturnType<size_t> JIT_OPERATION_ATTRIBUTES stringL
+             return { reverseFindString(base->span16().data(), base->length(), argument->span8().data(), argument->length(), position), nullptr };
+         return { reverseFindString(base->span16().data(), base->length(), argument->span16().data(), argument->length(), position), nullptr };
+     }
+-    [[clang::musttail]] return stringLastIndexOfGeneric(instance, cell, otherCell, position);
++    AOT_MUST_TAIL_CALL return stringLastIndexOfGeneric(instance, cell, otherCell, position);
+ }
+ 
+ JSC_DEFINE_JIT_OPERATION(operationAOTStringLastIndexOf, size_t, (Instance* instance, JSCell* cell, JSCell* otherCell, int32_t position))
+@@ -1476,7 +1476,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringLastIndexOf, size_t, (Instance* insta
+     const StringImpl* argument = uncheckedDowncast<JSString>(otherCell)->tryGetValueImpl();
+     if (base && argument && base->is8Bit() && argument->is8Bit()) [[likely]]
+         return { reverseFindStringOrCharacter(base->span8().data(), base->length(), argument->span8().data(), argument->length(), position), nullptr };
+-    [[clang::musttail]] return stringLastIndexOfInWideText(instance, cell, otherCell, position);
++    AOT_MUST_TAIL_CALL return stringLastIndexOfInWideText(instance, cell, otherCell, position);
+ }
+ 
+ JSC_DEFINE_JIT_OPERATION(operationAOTStringIndexOfLiteral, size_t, (Instance* instance, JSCell* string, uint32_t text, int32_t fromIndex))
+@@ -1529,7 +1529,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringIndexOfCharacter, size_t, (Instance*
+         }
+         return { notFound, nullptr };
+     }
+-    [[clang::musttail]] return stringIndexOfCharacterGeneric(instance, string, character, fromIndex);
++    AOT_MUST_TAIL_CALL return stringIndexOfCharacterGeneric(instance, string, character, fromIndex);
+ }
+ 
+ static NEVER_INLINE OperationReturnType<size_t> JIT_OPERATION_ATTRIBUTES stringLastIndexOfLiteralGeneric(Instance* instance, JSCell* cell, uint32_t text, int32_t position)
+@@ -1562,7 +1562,7 @@ static NEVER_INLINE OperationReturnType<size_t> JIT_OPERATION_ATTRIBUTES stringL
+         if (other.is8Bit()) [[likely]]
+             return { reverseFindString(impl->span16().data(), impl->length(), other.span8().data(), other.length(), position), nullptr };
+     }
+-    [[clang::musttail]] return stringLastIndexOfLiteralGeneric(instance, cell, text, position);
++    AOT_MUST_TAIL_CALL return stringLastIndexOfLiteralGeneric(instance, cell, text, position);
+ }
+ 
+ JSC_DEFINE_JIT_OPERATION(operationAOTStringLastIndexOfLiteral, size_t, (Instance* instance, JSCell* cell, uint32_t text, int32_t position))
+@@ -1575,7 +1575,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringLastIndexOfLiteral, size_t, (Instance
+             return { WTF::equal(impl->span8().data(), other.span8()) ? 0 : notFound, nullptr };
+         }
+     }
+-    [[clang::musttail]] return stringLastIndexOfLiteralInWideText(instance, cell, text, position);
++    AOT_MUST_TAIL_CALL return stringLastIndexOfLiteralInWideText(instance, cell, text, position);
+ }
+ 
+ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStringEqualsLiteralInRegister, size_t, (Instance*, JSCell* cell, uint64_t text))
+@@ -2541,7 +2541,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringReplaceAllString, JSCell*, (Instance*
+         if (auto characters = tryGetLatin1Characters(uncheckedDowncast<JSString>(stringCell)); characters && !containsShortText(*characters, sought->span8()))
+             return { stringCell, nullptr };
+     }
+-    [[clang::musttail]] return replaceAllOfText(instance, stringCell, searchCell, replacementCell);
++    AOT_MUST_TAIL_CALL return replaceAllOfText(instance, stringCell, searchCell, replacementCell);
+ }
+ 
+ static constexpr size_t minWordsOfAtomList = 8;
+@@ -3378,7 +3378,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTJSONStringifyPrimitive, JSCell*, (Instance*
+             return { quoted, nullptr };
+         }
+     }
+-    [[clang::musttail]] return stringifyPrimitive(instance, encodedValue);
++    AOT_MUST_TAIL_CALL return stringifyPrimitive(instance, encodedValue);
+ }
+ 
+ } } // namespace JSC::AOT
+diff --git a/Source/JavaScriptCore/offlineasm/ppc64.rb b/Source/JavaScriptCore/offlineasm/ppc64.rb
+index f28da328ad..24df80ed55 100644
+--- a/Source/JavaScriptCore/offlineasm/ppc64.rb
++++ b/Source/JavaScriptCore/offlineasm/ppc64.rb
+@@ -689,8 +689,8 @@ def ppc64LowerLargeImmediates(list)
+                 else
+                     newList << node
+                 end
+-            when /^add[ipq]$/
+-                # PPC addi RT,RA,SI takes a 16-bit SIGNED immediate.
++            when /^add[ipq]$/, /^mul[ipq]$/
++                # PPC addi RT,RA,SI and mulli RT,RA,SI take a 16-bit SIGNED immediate.
+                 # Materialize larger constants via Tmp and use register-form add.
+                 ops = node.operands
+                 imm_idx = ops.index { |o| o.is_a?(Immediate) }
+@@ -858,6 +858,21 @@ def ppc64LowerOverflowBranches(list)
+             end
+             newList << Instruction.new(co, (node.opcode == "baddis") ? "addi" : "subi", [ops[0], ops[1]], node.annotation)
+             newList << Instruction.new(co, "bilt", [ops[1], Immediate.new(co, 0), ops[2]])
++        when "baddiz", "baddinz", "baddpz", "baddpnz", "baddqz", "baddqnz"
++            # A memory destination (x86 addl/addq on memory, arm64 load, adds, store): load, add, store, then
++            # test what was stored. The register forms are lowered in lowerPPC64.
++            unless ops[1].is_a?(Address) || ops[1].is_a?(BaseIndex)
++                newList << node
++                next
++            end
++            w = node.opcode[4]            # i, p or q
++            zero = node.opcode.end_with?("nz") ? "nz" : "z"
++            value = Tmp.new(co, :gpr)
++            newList << Instruction.new(co, "load#{w}", [ops[1], value], node.annotation)
++            newList << Instruction.new(co, "add#{w}", [ops[0], value])
++            newList << Instruction.new(co, "store#{w}", [value, ops[1]])
++            # Compare with zero: riscLowerTest has already run, so no bt*z may be made here.
++            newList << Instruction.new(co, "b#{w}#{zero == "nz" ? "neq" : "eq"}", [value, Immediate.new(co, 0), ops[2]])
+         when "baddps", "baddqs", "bsubps", "bsubqs"
+             unless ops[1].is_a?(RegisterID)
+                 newList << node
+@@ -2846,6 +2861,22 @@ class Instruction
+             # rewrite pass was bypassed.
+             raise "ppc64: unlowered #{opcode} at #{codeOriginString}"
+ 
++        when "bcd2i"
++            # Branches unless the double is an int32 other than zero (zero may be -0), as on ARM64: fctiwz, then
++            # convert back and compare. NaN and doubles out of range of int32 compare unequal.
++            src = operands[0].ppc64Operand
++            dst = operands[1].ppc64Operand
++            lbl = operands[2].asmLabel
++            scratch = PPC64_EXTRA_FPRS[0].ppc64Operand
++            $asm.puts "fctiwz #{scratch}, #{src}"
++            $asm.puts "mfvsrwz #{dst}, #{scratch}"
++            $asm.puts "cmpwi cr0, #{dst}, 0"
++            ppc64EmitLongBranch("beq", lbl)
++            $asm.puts "mtvsrwa #{scratch}, #{dst}"
++            $asm.puts "fcfid #{scratch}, #{scratch}"
++            $asm.puts "fcmpu cr0, #{src}, #{scratch}"
++            ppc64EmitLongBranch("bne", lbl)
++
+         when "ppc64_truncd2i"
+             # fctiwz: truncate toward zero to int32; the result lands in bits
+             # 32:63 of the target FPR with bits 0:31 undefined.  mfvsrwz moves
+diff --git a/Source/JavaScriptCore/yarr/YarrCodeGenerator.cpp b/Source/JavaScriptCore/yarr/YarrCodeGenerator.cpp
+index 92116feb6b..5531ad48a3 100644
+--- a/Source/JavaScriptCore/yarr/YarrCodeGenerator.cpp
++++ b/Source/JavaScriptCore/yarr/YarrCodeGenerator.cpp
+@@ -7,8 +7,6 @@
+ 
+ // The image code of the generator is for ENABLE(AOT), which PPC64 does not
+ // have, and its searches are written for x86_64 and ARM64.
+-#if !CPU(PPC64)
+ // The generator of YarrJIT.cpp, compiled a second time: it takes a policy and a way of addressing, so that its code can lie in an image.
+ #define YARR_FOR_IMAGE 1
+ #include "YarrJIT.cpp"
+-#endif
+diff --git a/Source/JavaScriptCore/yarr/YarrJIT.cpp b/Source/JavaScriptCore/yarr/YarrJIT.cpp
+index c50ca10e94..ad3b0dfa2c 100644
+--- a/Source/JavaScriptCore/yarr/YarrJIT.cpp
++++ b/Source/JavaScriptCore/yarr/YarrJIT.cpp
+@@ -11202,7 +11202,7 @@ class YarrGenerator final : public YarrJITInfo {
+     }
+ 
+ #if defined(YARR_FOR_IMAGE)
+-#if CPU(X86_64) || CPU(ARM64)
++#if CPU(X86_64) || CPU(ARM64) || CPU(PPC64)
+     static_assert(sizeof(BoyerMooreBitmap::Map::WordType) == sizeof(uint64_t) && BoyerMooreBitmap::Map::size() == 128);
+ 
+     // Half of ASCII: with more candidates a search stops at every other character.
+@@ -11532,7 +11532,7 @@ class YarrGenerator final : public YarrJITInfo {
+         m_usesT2 = true;
+     }
+ 
+-#if CPU(ARM64) || CPU(X86_64)
++#if CPU(ARM64) || CPU(X86_64) || CPU(PPC64)
+     // The input of FindEitherPrefix: the characters at the first positions of each prefix, by their low halves.
+     struct TwoPrefixes {
+         unsigned length { 0 };
+diff --git a/Source/WTF/wtf/Compiler.h b/Source/WTF/wtf/Compiler.h
+index be58b6ac73..05d3a684ee 100644
+--- a/Source/WTF/wtf/Compiler.h
++++ b/Source/WTF/wtf/Compiler.h
+@@ -331,6 +331,18 @@
+ // written for 64-bit may fail to tail call on 32-bit.
+ // It also doesn't work on ppc64le: https://github.com/llvm/llvm-project/issues/98859
+ // and on Windows: https://github.com/llvm/llvm-project/issues/116568
++/* AOT_MUST_TAIL_CALL: a tail call that ahead-of-time compiled code relies on. Clang cannot promise one on PPC64 to a
++   function that may need another TOC, so there it is a plain call. */
++#if !defined(AOT_MUST_TAIL_CALL)
++#if COMPILER(CLANG) && (defined(__powerpc__) || defined(__powerpc64__))
++#define AOT_MUST_TAIL_CALL
++#elif COMPILER(CLANG)
++#define AOT_MUST_TAIL_CALL [[clang::musttail]]
++#else
++#define AOT_MUST_TAIL_CALL
++#endif
++#endif
++
+ #if !defined(MUST_TAIL_CALL) && COMPILER(CLANG) && __SIZEOF_POINTER__ == 8 && defined(__cplusplus) && COMPILER_HAS_CPP_ATTRIBUTE(clang::musttail) && !defined(__powerpc__) && !defined(_WIN32)
+ #define MUST_TAIL_CALL [[clang::musttail]]
+ #define HAVE_MUST_TAIL_CALL 1

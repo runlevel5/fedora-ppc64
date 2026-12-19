@@ -1,0 +1,1392 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 19 Dec 2026 23:01:33 +1100
+Subject: [PATCH] PPC64: build the AOT run time and compiler
+
+Shares the ARM64 path where it is plain MacroAssembler code, gives the
+PPC64 MacroAssembler the operations that path uses (shifted operands,
+pairs of doubles, flag tests, truncation through int64, memory operands),
+and writes what is simple and fixed by the image format: instance words
+through addis and a D-form access, the sizes and reaches of relocations,
+the call that ends at a return address. What depends on the PPC64 ABI or
+on the image back end refuses with AOT_NOT_YET_ON_PPC64().
+---
+ .../AOTBufferBuiltinEmitterAtomics.cpp        |   7 +
+ .../aot/codegen/AOTCellAllocationEmitter.cpp  |   4 +
+ .../aot/codegen/AOTEntryEmitter.cpp           |   2 +-
+ .../aot/codegen/AOTFrameMapEmitter.cpp        |   2 +-
+ .../aot/codegen/AOTVectorOutput.cpp           |   4 +
+ .../aot/image/AOTFaultTable.cpp               |  14 +-
+ .../aot/image/AOTRegExpCompiler.cpp           |   2 +-
+ .../aot/image/AOTRelocation.cpp               |   2 +
+ .../aot/machine/AOTMachineBuilder.cpp         |   2 +-
+ .../aot/machine/AOTMachineFrame.cpp           |   4 +-
+ .../aot/machine/AOTMachineTarget.h            |   2 +-
+ .../aot/plan/AOTCallingConventions.cpp        |   2 +-
+ .../aot/runtime/AOTCompiledCall.h             |  11 +
+ .../aot/runtime/AOTCompiledFrameIterator.cpp  |   9 +
+ .../aot/runtime/AOTInstanceLayout.h           |   6 +
+ .../aot/stubs/AOTStubArgumentThunks.cpp       |   2 +
+ .../aot/stubs/AOTStubAssembler.cpp            |   6 +
+ .../aot/stubs/AOTStubAssemblerCalls.cpp       |   4 +-
+ .../stubs/AOTStubAssemblerOperationCalls.cpp  |  10 +-
+ .../JavaScriptCore/aot/stubs/AOTStubHelpers.h |   2 +-
+ .../aot/stubs/AOTStubHelpersStorage.cpp       |   4 +
+ .../aot/stubs/AOTStubsAllocation.cpp          |  25 +-
+ .../aot/stubs/AOTStubsArrayLiterals.cpp       |   2 +
+ .../aot/stubs/AOTStubsArrayPush.cpp           |   2 +-
+ .../JavaScriptCore/aot/stubs/AOTStubsArrays.h |   2 +-
+ .../aot/stubs/AOTStubsCallAdapters.cpp        |   2 +
+ .../aot/stubs/AOTStubsCallFrames.cpp          |   6 +-
+ .../aot/stubs/AOTStubsCallFrames.h            |   2 +-
+ .../aot/stubs/AOTStubsCalls.cpp               |   3 +
+ .../aot/stubs/AOTStubsConstants.cpp           |   5 +-
+ .../aot/stubs/AOTStubsCoroutineResumption.cpp |  16 +-
+ .../aot/stubs/AOTStubsCoroutineSuspension.cpp |  12 +-
+ .../aot/stubs/AOTStubsHashTables.cpp          |   6 +-
+ .../aot/stubs/AOTStubsKnownFieldStores.cpp    |   2 +-
+ .../aot/stubs/AOTStubsOperations.cpp          |   6 +
+ .../aot/stubs/AOTStubsOperations.h            |   4 +-
+ .../aot/stubs/AOTStubsPolls.cpp               |   4 +
+ .../aot/stubs/AOTStubsPropertyProbes.cpp      |   2 +-
+ .../aot/stubs/AOTStubsPropertyProbes.h        |   2 +-
+ .../aot/stubs/AOTStubsPropertySiteCaches.cpp  |  12 +
+ .../aot/stubs/AOTStubsStringConversions.cpp   |   4 +-
+ .../aot/stubs/AOTStubsValues.cpp              |   2 +-
+ .../aot/tests/AOTMachineFrameTests.cpp        |   2 +-
+ .../aot/tests/AOTMachineTesting.cpp           |   2 +-
+ .../aot/tests/AOTRuntimeOperationTests.cpp    |   2 +-
+ .../JavaScriptCore/assembler/LinkBuffer.cpp   |   4 +
+ Source/JavaScriptCore/assembler/LinkBuffer.h  |   2 +-
+ .../assembler/MacroAssemblerPPC64.h           | 268 +++++++++++++++++-
+ 48 files changed, 452 insertions(+), 50 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/builtins/AOTBufferBuiltinEmitterAtomics.cpp b/Source/JavaScriptCore/aot/builtins/AOTBufferBuiltinEmitterAtomics.cpp
+index 1d241d012a..0cb6ecc051 100644
+--- a/Source/JavaScriptCore/aot/builtins/AOTBufferBuiltinEmitterAtomics.cpp
++++ b/Source/JavaScriptCore/aot/builtins/AOTBufferBuiltinEmitterAtomics.cpp
+@@ -332,6 +332,13 @@ void AtomicAccessGenerator::operator()(CCallHelpers& jit, const Machine::PatchPa
+     failed.linkTo(retry, &jit);
+ }
+ 
++#elif CPU(PPC64)
++
++void AtomicAccessGenerator::operator()(CCallHelpers&, const Machine::PatchParameters&) const
++{
++    AOT_NOT_YET_ON_PPC64();
++}
++
+ #else
+ #error "Atomics in line need code for this target."
+ #endif
+diff --git a/Source/JavaScriptCore/aot/codegen/AOTCellAllocationEmitter.cpp b/Source/JavaScriptCore/aot/codegen/AOTCellAllocationEmitter.cpp
+index c3f4afb708..a1d4862de0 100644
+--- a/Source/JavaScriptCore/aot/codegen/AOTCellAllocationEmitter.cpp
++++ b/Source/JavaScriptCore/aot/codegen/AOTCellAllocationEmitter.cpp
+@@ -196,6 +196,8 @@ static void zeroCellChunks(CCallHelpers& jit, GPRReg cell, unsigned end, const M
+             jit.m_assembler.vmovups_rm(zero, offset, cell);
+         else
+             jit.m_assembler.movups_rm(zero, offset, cell);
++#elif CPU(PPC64)
++        AOT_NOT_YET_ON_PPC64();
+ #else
+         jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, CCallHelpers::TrustedImm32(offset));
+ #endif
+@@ -324,6 +326,8 @@ void CellAllocationEmitter::zeroBody(CellPointer cell, const MentionedAllocation
+                 jit.m_assembler.vmovups_rm(zero, offset, cell);
+             else
+                 jit.m_assembler.movups_rm(zero, offset, cell);
++#elif CPU(PPC64)
++            AOT_NOT_YET_ON_PPC64();
+ #else
+             jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, CCallHelpers::TrustedImm32(offset));
+ #endif
+diff --git a/Source/JavaScriptCore/aot/codegen/AOTEntryEmitter.cpp b/Source/JavaScriptCore/aot/codegen/AOTEntryEmitter.cpp
+index 37b414e5d1..8c3d18d734 100644
+--- a/Source/JavaScriptCore/aot/codegen/AOTEntryEmitter.cpp
++++ b/Source/JavaScriptCore/aot/codegen/AOTEntryEmitter.cpp
+@@ -312,7 +312,7 @@ static bool emitFusedCallEntry(CCallHelpers& jit, const CodeGenerationInputs& in
+ {
+ #if CPU(X86_64)
+     constexpr GPRReg scratch = MacroAssembler::s_scratchRegister;
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+     constexpr GPRReg scratch = MacroAssembler::dataTempRegister;
+ #endif
+     const CallingConventions& conventions = inputs.plan.conventions();
+diff --git a/Source/JavaScriptCore/aot/codegen/AOTFrameMapEmitter.cpp b/Source/JavaScriptCore/aot/codegen/AOTFrameMapEmitter.cpp
+index a8ce6e3f97..a8207d1e5c 100644
+--- a/Source/JavaScriptCore/aot/codegen/AOTFrameMapEmitter.cpp
++++ b/Source/JavaScriptCore/aot/codegen/AOTFrameMapEmitter.cpp
+@@ -148,7 +148,7 @@ static std::optional<uint32_t> savedRegistersWordOf(const Machine::Frame& frame)
+         if (saves.at(index).offset() != -static_cast<ptrdiff_t>((count - index) * sizeof(CPURegister)))
+             return std::nullopt;
+     }
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     constexpr size_t maxCount = suspensionClobberedGPRs.size();
+     static_assert(!(maxCount % 2) && !((maxCount / 2) >> SavedFrame::savedRegisterBits));
+     if (count > maxCount || count % 2)
+diff --git a/Source/JavaScriptCore/aot/codegen/AOTVectorOutput.cpp b/Source/JavaScriptCore/aot/codegen/AOTVectorOutput.cpp
+index dff84d4850..652e7c0483 100644
+--- a/Source/JavaScriptCore/aot/codegen/AOTVectorOutput.cpp
++++ b/Source/JavaScriptCore/aot/codegen/AOTVectorOutput.cpp
+@@ -166,6 +166,8 @@ LValue VectorOutput::toNumbers(LValue words, unsigned half)
+             source = destination;
+         }
+         jit.m_assembler.cvtdq2pd_rr(source, destination);
++#elif CPU(PPC64)
++        AOT_NOT_YET_ON_PPC64();
+ #else
+         if (half)
+             jit.vectorExtendHigh({ SIMDLane::i64x2, SIMDSignMode::Signed }, source, destination);
+@@ -425,6 +427,8 @@ LValue VectorOutput::sumsOfPairs(LValue words)
+         jit.m_assembler.vectorOp_rr(true, true, lastByteOfPMOVSXDQ, other, other);
+         jit.m_assembler.vectorOp_rr(true, true, lastByteOfPMOVSXDQ, words, destination);
+         emitIntegers(jit, Opcode::Add, SIMDLane::i64x2, destination, other, destination);
++#elif CPU(PPC64)
++        AOT_NOT_YET_ON_PPC64();
+ #else
+         jit.m_assembler.vectorSaddlp(destination, words, SIMDLane::i32x4);
+ #endif
+diff --git a/Source/JavaScriptCore/aot/image/AOTFaultTable.cpp b/Source/JavaScriptCore/aot/image/AOTFaultTable.cpp
+index 144c5f77de..2cb8660b97 100644
+--- a/Source/JavaScriptCore/aot/image/AOTFaultTable.cpp
++++ b/Source/JavaScriptCore/aot/image/AOTFaultTable.cpp
+@@ -540,9 +540,12 @@ std::optional<FaultSite> Image::faultSiteAt(const void* pc) const
+     return std::nullopt;
+ }
+ 
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+ static uintptr_t& registerOf(PlatformRegisters& registers, GPRReg reg)
+ {
++#if CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
++#else
+     RELEASE_ASSERT(reg == faultCallerLinkGPR || reg == ARM64Registers::lr || reg == ARM64Registers::fp || reg == ARM64Registers::sp || reg == cellCageBaseGPR || reg == instanceGPR);
+     unsigned number = static_cast<unsigned>(reg);
+ #if OS(DARWIN)
+@@ -560,10 +563,14 @@ static uintptr_t& registerOf(PlatformRegisters& registers, GPRReg reg)
+ #else
+     return reinterpret_cast<uintptr_t&>(reg == ARM64Registers::sp ? registers.machineContext.sp : registers.machineContext.regs[number]);
+ #endif
++#endif
+ }
+ 
+ static uintptr_t linkRegisterAsCalleeSavesIt(PlatformRegisters& registers)
+ {
++#if CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
++#else
+     uintptr_t link = registerOf(registers, ARM64Registers::lr);
+ #if ENABLE(RETURN_ADDRESS_SIGNING)
+     RELEASE_ASSERT(link == removeReturnAddressSignature<uintptr_t>(std::bit_cast<void*>(link)));
+@@ -571,6 +578,7 @@ static uintptr_t linkRegisterAsCalleeSavesIt(PlatformRegisters& registers)
+ #else
+     return link;
+ #endif
++#endif
+ }
+ #elif CPU(X86_64)
+ static uintptr_t& registerOf(PlatformRegisters& registers, GPRReg reg)
+@@ -606,7 +614,9 @@ static bool handleNullCheck(const Fault& fault, PlatformRegisters& registers)
+ 
+     uintptr_t returnAddress = fault.pc + sizeOfNearCall;
+     uint64_t& registerBeforeFault = std::bit_cast<Instance*>(registerOf(registers, instanceGPR))->state->registerBeforeFault;
+-#if CPU(ARM64)
++#if CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
++#elif CPU(ARM64)
+     registerBeforeFault = registerOf(registers, faultCallerLinkGPR);
+     if (fault.callerFrame == CallerFrame::Frameless)
+         registerOf(registers, faultCallerLinkGPR) = linkRegisterAsCalleeSavesIt(registers);
+diff --git a/Source/JavaScriptCore/aot/image/AOTRegExpCompiler.cpp b/Source/JavaScriptCore/aot/image/AOTRegExpCompiler.cpp
+index e06c86c9f5..09d0e5cef1 100644
+--- a/Source/JavaScriptCore/aot/image/AOTRegExpCompiler.cpp
++++ b/Source/JavaScriptCore/aot/image/AOTRegExpCompiler.cpp
+@@ -90,7 +90,7 @@ MacroAssembler::Jump ImageCodeAddressing::branchTestTableByte(MacroAssembler::Re
+     GPRReg scratch = m_jit.scratchRegister();
+     RELEASE_ASSERT(character != scratch);
+     m_recorder.moveAddress(symbolFor(WTF::move(table)), scratch, reach);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     m_jit.load8(MacroAssembler::BaseIndex(scratch, character, MacroAssembler::TimesOne), scratch);
+     return m_jit.branchTest32(condition, scratch, MacroAssembler::TrustedImm32(1 << bit));
+ #elif CPU(X86_64)
+diff --git a/Source/JavaScriptCore/aot/image/AOTRelocation.cpp b/Source/JavaScriptCore/aot/image/AOTRelocation.cpp
+index 92cefa1f83..2f9d2138e4 100644
+--- a/Source/JavaScriptCore/aot/image/AOTRelocation.cpp
++++ b/Source/JavaScriptCore/aot/image/AOTRelocation.cpp
+@@ -525,6 +525,8 @@ void fillWithNops(std::span<uint8_t> bytes)
+ #if CPU(ARM64)
+     RELEASE_ASSERT(!(bytes.size() % sizeof(uint32_t)));
+     ARM64Assembler::fillNops<memcpyRepatch>(bytes.data(), bytes.size());
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     X86Assembler::fillNops(bytes.data(), bytes.size());
+ #endif
+diff --git a/Source/JavaScriptCore/aot/machine/AOTMachineBuilder.cpp b/Source/JavaScriptCore/aot/machine/AOTMachineBuilder.cpp
+index 63e3d05f73..e3011c53ce 100644
+--- a/Source/JavaScriptCore/aot/machine/AOTMachineBuilder.cpp
++++ b/Source/JavaScriptCore/aot/machine/AOTMachineBuilder.cpp
+@@ -825,7 +825,7 @@ Operation* Builder::lowerForTarget(Opcode opcode, Type type, Operation* left, Op
+     if (!type.isInt())
+         return nullptr;
+ 
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     if (opcode != Mod && opcode != UMod)
+         return nullptr;
+     Operation* quotient = binary(opcode == Mod ? Div : UDiv, left, right);
+diff --git a/Source/JavaScriptCore/aot/machine/AOTMachineFrame.cpp b/Source/JavaScriptCore/aot/machine/AOTMachineFrame.cpp
+index 497b9cd213..e25b2e6ff4 100644
+--- a/Source/JavaScriptCore/aot/machine/AOTMachineFrame.cpp
++++ b/Source/JavaScriptCore/aot/machine/AOTMachineFrame.cpp
+@@ -48,7 +48,7 @@ static constexpr RegisterMask plannedFrameMaskOf(const std::array<GPRReg, size>&
+ 
+ static constexpr RegisterMask plannedFrameSuspensionClobbers = plannedFrameMaskOf(suspensionClobberedGPRs);
+ 
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+ static_assert(SavedFrame::preservedRegister == InvalidGPRReg);
+ static_assert(!(suspensionClobberedGPRs.size() % 2) && !((suspensionClobberedGPRs.size() / 2) >> SavedFrame::savedRegisterBits));
+ static_assert([] {
+@@ -65,7 +65,7 @@ static_assert(SavedFrame::preservedRegister != InvalidGPRReg && Reg(SavedFrame::
+ 
+ static RegisterMask roundUpCalleeSavesOfPlannedFrame(RegisterMask used)
+ {
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     constexpr size_t numberOfRegisters = suspensionClobberedGPRs.size();
+     size_t first = 0;
+     while (first < numberOfRegisters && !(used & maskOf(Reg(suspensionClobberedGPRs[first]))))
+diff --git a/Source/JavaScriptCore/aot/machine/AOTMachineTarget.h b/Source/JavaScriptCore/aot/machine/AOTMachineTarget.h
+index 066983223e..588f47e3c8 100644
+--- a/Source/JavaScriptCore/aot/machine/AOTMachineTarget.h
++++ b/Source/JavaScriptCore/aot/machine/AOTMachineTarget.h
+@@ -30,7 +30,7 @@ JS_EXPORT_PRIVATE RegisterMask pinnedRegisters();
+ inline bool isPinned(Reg reg) { return pinnedRegisters() & maskOf(reg); }
+ constexpr Bank bankOf(Reg reg) { return reg.isGPR() ? Bank::GP : Bank::FP; }
+ 
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+ inline constexpr GPRReg scratchGPR = MacroAssembler::dataTempRegister;
+ inline constexpr GPRReg secondScratchGPR = MacroAssembler::memoryTempRegister;
+ #elif CPU(X86_64)
+diff --git a/Source/JavaScriptCore/aot/plan/AOTCallingConventions.cpp b/Source/JavaScriptCore/aot/plan/AOTCallingConventions.cpp
+index 37e32d321e..27d7022647 100644
+--- a/Source/JavaScriptCore/aot/plan/AOTCallingConventions.cpp
++++ b/Source/JavaScriptCore/aot/plan/AOTCallingConventions.cpp
+@@ -54,7 +54,7 @@ static_assert([] {
+     auto isScratch = [](GPRReg reg) {
+ #if CPU(X86_64)
+         return reg == MacroAssembler::s_scratchRegister;
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+         return reg == MacroAssembler::dataTempRegister || reg == MacroAssembler::memoryTempRegister;
+ #endif
+     };
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTCompiledCall.h b/Source/JavaScriptCore/aot/runtime/AOTCompiledCall.h
+index 7b9d6c077e..640da7c930 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTCompiledCall.h
++++ b/Source/JavaScriptCore/aot/runtime/AOTCompiledCall.h
+@@ -50,6 +50,16 @@ template<typename... Args>
+ ALWAYS_INLINE JSValue enterCompiledCode(VM& vm, const CallData& callData, JSObject* callee, JSValue thisValue, JSCell* context, Args... args)
+ {
+     ASSERT(callData.type == CallData::Type::Compiled);
++#if CPU(PPC64)
++    // The entries that take the arguments in registers (LowLevelInterpreter.asm) are not yet written for PPC64, and no
++    // compiled code runs there before they are.
++    UNUSED_PARAM(vm);
++    UNUSED_PARAM(callee);
++    UNUSED_PARAM(thisValue);
++    UNUSED_PARAM(context);
++    (UNUSED_PARAM(args), ...);
++    RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("Ahead-of-time compiled code does not yet run on PPC64");
++#else
+     void* entry = const_cast<void*>(callData.compiled.entrypoint);
+     if constexpr (!sizeof...(args))
+         return JSValue::decode(vmEntryToJavaScriptWith0Arguments(entry, &vm, nullptr, callee, thisValue, context));
+@@ -67,6 +77,7 @@ ALWAYS_INLINE JSValue enterCompiledCode(VM& vm, const CallData& callData, JSObje
+         static_assert(sizeof...(args) == 6);
+         return JSValue::decode(vmEntryToJavaScriptWith6Arguments(entry, &vm, nullptr, callee, thisValue, context, args...));
+     }
++#endif
+ }
+ 
+ } } // namespace JSC::AOT
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTCompiledFrameIterator.cpp b/Source/JavaScriptCore/aot/runtime/AOTCompiledFrameIterator.cpp
+index 9bb923f5ca..7c92fb5424 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTCompiledFrameIterator.cpp
++++ b/Source/JavaScriptCore/aot/runtime/AOTCompiledFrameIterator.cpp
+@@ -110,6 +110,15 @@ static bool callEndsAt(std::span<const uint8_t> code, const void* address)
+     bool isBL = (instruction & 0xfc000000) == 0x94000000;
+     bool isBLR = (instruction & 0xfffffc1f) == 0xd63f0000;
+     return isBL || isBLR;
++#elif CPU(PPC64)
++    if (offset < sizeof(uint32_t) || offset % sizeof(uint32_t))
++        return false;
++    uint32_t instruction;
++    memcpy(&instruction, code.data() + offset - sizeof(uint32_t), sizeof(uint32_t));
++    bool isBL = (instruction & 0xfc000003) == 0x48000001;
++    bool isBCTRL = instruction == 0x4e800421;
++    bool isBLRL = instruction == 0x4e800021;
++    return isBL || isBCTRL || isBLRL;
+ #else
+ #error "Not implemented on this CPU"
+ #endif
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h b/Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h
+index e954904aab..0fc64c79a8 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h
++++ b/Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h
+@@ -107,8 +107,14 @@ struct InstanceLayout {
+     static constexpr size_t offsetOfIndexOfSiteAnswers(InstanceSizes sizes, uint32_t number) { return offsetOfIndicesOfSiteAnswers(sizes) + number * sizeOfIndexOfSiteAnswers; }
+     static constexpr size_t bytesReservedFromInstance(InstanceSizes sizes) { return firstPageAt(offsetOfIndexOfSiteAnswers(sizes, sizes.numberOfSiteCaches)); }
+ 
++#if CPU(PPC64)
++    // addis takes the high half of a distance adjusted for the sign of the D-form low half, and so reaches 0x7fff7fff.
++    static constexpr size_t reachAboveInstance = 0x7fff7fff;
++    static constexpr size_t reachBelowInstance = 0x7fff7fff;
++#else
+     static constexpr size_t reachAboveInstance = static_cast<size_t>(std::numeric_limits<int32_t>::max());
+     static constexpr size_t reachBelowInstance = static_cast<size_t>(std::numeric_limits<int32_t>::max());
++#endif
+     static constexpr bool isAddressable(InstanceSizes sizes)
+     {
+         return bytesReservedFromInstance(sizes) <= reachAboveInstance && bytesReservedBelowInstance(sizes) <= reachBelowInstance;
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubArgumentThunks.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubArgumentThunks.cpp
+index 146e630f43..31a1a7eba4 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubArgumentThunks.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubArgumentThunks.cpp
+@@ -164,6 +164,8 @@ static void returnLengthOfListOrTextInFrontOfMoves(CCallHelpers& jit, const Stub
+         }
+ #if CPU(X86_64)
+         jit.m_assembler.cmpl_im(*asked, length.offset, length.base);
++#elif CPU(PPC64)
++        AOT_NOT_YET_ON_PPC64();
+ #else
+         jit.load32(length, scratch);
+         jit.m_assembler.cmp<32>(scratch, UInt12(*asked));
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
+index e1a293ee12..d1f4139d47 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssembler.cpp
+@@ -765,6 +765,8 @@ void StubAssembler::testOnFlags32(GPRReg reg)
+ {
+ #if CPU(X86_64)
+     m_assembler.testl_rr(reg, reg);
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     m_assembler.tst<32>(reg, reg);
+ #endif
+@@ -834,6 +836,8 @@ void StubAssembler::returnFlagsConstant(bool value)
+     else {
+ #if CPU(X86_64)
+         m_assembler.testq_rr(instanceGPR, instanceGPR);
++#elif CPU(PPC64)
++        AOT_NOT_YET_ON_PPC64();
+ #else
+         m_assembler.tst<64>(instanceGPR, instanceGPR);
+ #endif
+@@ -960,6 +964,8 @@ void StubAssembler::pollBeforeCall(Label returnSite)
+ #elif CPU(ARM64)
+     loadLabelAddress(returnSite, ARM64Registers::x16);
+     emitStubCall(pollBeforeEntering(PollBeforeEnteringForm::Plain));
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     loadLabelAddress(returnSite, s_scratchRegister);
+     push(s_scratchRegister);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerCalls.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerCalls.cpp
+index c8aef19f6e..c7f3cceaca 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerCalls.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerCalls.cpp
+@@ -36,6 +36,8 @@ void StubAssembler::callLeaf(Entry entry, unsigned bytesPushed)
+     CCallHelpers::call(Address(leafFunctionGPR, offsetInRuntimeTable(entry)), OperationPtrTag);
+     if (padding)
+         addPtr(TrustedImm32(padding), stackPointerRegister);
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     RELEASE_ASSERT(!(bytesPushed % stackAlignmentBytes()));
+     emitPushLinkRegister(*this);
+@@ -64,7 +66,7 @@ void StubAssembler::callAndReturnPreservingRegisters(const PreservingCall& prese
+ #if CPU(X86_64)
+     constexpr GPRReg scratch = s_scratchRegister;
+ #else
+-    constexpr GPRReg scratch = ARM64Registers::x16;
++    constexpr GPRReg scratch = CCallHelpers::dataTempRegister;
+ #endif
+     RELEASE_ASSERT(m_savedRegisterStack.isEmpty() && key().callerFrame() != CallerFrame::Frameless);
+     checkHasNoBorrowedFPRs();
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
+index 6bca2bc2ab..466ef17c69 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubAssemblerOperationCalls.cpp
+@@ -212,7 +212,7 @@ StubAssembler::OperationToCall StubAssembler::setUpOperationCall(const CalledOpe
+ #if CPU(X86_64)
+ static constexpr GPRReg scratchAfterOperation = CCallHelpers::s_scratchRegister;
+ #else
+-static constexpr GPRReg scratchAfterOperation = ARM64Registers::x16;
++static constexpr GPRReg scratchAfterOperation = CCallHelpers::dataTempRegister;
+ #endif
+ 
+ void StubAssembler::emitOperationCallSavingNothing(const CalledOperation& operation, const OperationCall& operationCall, const ScopedLambda<void()>& beforeReturn)
+@@ -444,13 +444,20 @@ void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& oper
+ #else
+ void StubAssembler::emitFramelessCallerEpilogueAndReturn()
+ {
++#if CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
++#else
+     RELEASE_ASSERT(key().callerFrame() == CallerFrame::Frameless && m_savedRegisterStack.isEmpty());
+     checkHasNoBorrowedFPRs();
+     emitPopFrameRecordAndReturnToOldLinkRegister(*this);
++#endif
+ }
+ 
+ void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& operation, const OperationCall& operationCall, const ScopedLambda<void()>& beforeReturn)
+ {
++#if CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
++#else
+     RELEASE_ASSERT(key().callerFrame() != CallerFrame::Frameless);
+     constexpr GPRReg sp = stackPointerRegister;
+     constexpr GPRReg scratch = ARM64Registers::x16;
+@@ -556,6 +563,7 @@ void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& oper
+     if (hasNoException.isSet())
+         hasNoException.link(this);
+     pollBeforeReturningFromOperation(afterPoll);
++#endif
+ }
+ #endif
+ 
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubHelpers.h b/Source/JavaScriptCore/aot/stubs/AOTStubHelpers.h
+index 4be0924790..5ddea5d400 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubHelpers.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubHelpers.h
+@@ -33,7 +33,7 @@ using TrustedImm64 = CCallHelpers::TrustedImm64;
+ 
+ #if CPU(X86_64)
+ inline constexpr CCallHelpers::Address numberTag { instanceGPR, AOT_INSTANCE_OFFSET(numberTag) };
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+ inline constexpr GPRReg numberTag = GPRInfo::numberTagRegister;
+ #endif
+ 
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubHelpersStorage.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubHelpersStorage.cpp
+index e386b35644..a801073f83 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubHelpersStorage.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubHelpersStorage.cpp
+@@ -261,6 +261,9 @@ static void loadHoleOf(StubAssembler& jit, GPRReg array, GPRReg hole)
+ 
+ static void fillAndCopyByPairs(StubAssembler& jit, const VectorGrowth& growth, GPRReg vectorLength)
+ {
++#if CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
++#else
+     static_assert(MarkedSpace::sizeStep == 2 * sizeof(EncodedJSValue) && sizeof(IndexingHeader) == sizeof(EncodedJSValue));
+     constexpr int32_t elementSize = sizeof(EncodedJSValue);
+     constexpr int32_t pairSize = 2 * elementSize;
+@@ -297,6 +300,7 @@ static void fillAndCopyByPairs(StubAssembler& jit, const VectorGrowth& growth, G
+     Label fillNext = jit.label();
+     jit.storePair64(hole, hole, CCallHelpers::PostIndexAddress(filled, pairSize));
+     jit.branchPtr(CCallHelpers::Below, filled, end).linkTo(fillNext, &jit);
++#endif
+ }
+ #endif
+ 
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsAllocation.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsAllocation.cpp
+index 585c28752a..8dead31470 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsAllocation.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsAllocation.cpp
+@@ -49,6 +49,17 @@ struct AllocationSiteRegisters {
+ };
+ 
+ #if CPU(X86_64)
++// Two zero words, as ARM64 stores its zero register twice.
++static void storeZeroPair(CCallHelpers& jit, GPRReg base, int32_t offset)
++{
++#if CPU(ARM64)
++    jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, base, TrustedImm32(offset));
++#else
++    jit.store64(TrustedImm32(0), Address(base, offset));
++    jit.store64(TrustedImm32(0), Address(base, offset + 8));
++#endif
++}
++
+ static void loadChunk(StubAssembler& jit, GPRReg base, int32_t offset, std::optional<GPRReg> index = std::nullopt)
+ {
+     constexpr FPRReg chunk = CCallHelpers::fpTempRegister;
+@@ -173,8 +184,10 @@ static void zeroBehindFirstChunk(StubAssembler& jit, const AllocationSiteRegiste
+         for (unsigned offset = copyChunkBytes; offset < *cellSize; offset += copyChunkBytes) {
+ #if CPU(X86_64)
+             storeChunk(jit, cell, offset);
++#elif CPU(PPC64)
++            AOT_NOT_YET_ON_PPC64();
+ #else
+-            jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, TrustedImm32(offset));
++            storeZeroPair(jit, cell, offset);
+ #endif
+         }
+         return;
+@@ -187,10 +200,12 @@ static void zeroBehindFirstChunk(StubAssembler& jit, const AllocationSiteRegiste
+ #if CPU(X86_64)
+     storeChunk(jit, cell, 0, scratch);
+     storeChunk(jit, cell, copyChunkBytes, scratch);
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     jit.add64(cell, scratch, allocator);
+-    jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, allocator, TrustedImm32(0));
+-    jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, allocator, TrustedImm32(copyChunkBytes));
++    storeZeroPair(jit, allocator, 0);
++    storeZeroPair(jit, allocator, copyChunkBytes);
+ #endif
+     jit.branchSub64(CCallHelpers::PositiveOrZero, TrustedImm32(2 * copyChunkBytes), scratch).linkTo(loop, &jit);
+ }
+@@ -208,8 +223,10 @@ static void allocateGrownCell(StubAssembler& jit, const AllocationSiteRegisters&
+ #if CPU(X86_64)
+     jit.moveZeroToDouble(CCallHelpers::fpTempRegister);
+     storeChunk(jit, cell, size);
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+-    jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, TrustedImm32(size));
++    storeZeroPair(jit, cell, size);
+ #endif
+     jit.jump().linkTo(initialize, &jit);
+     cannot.link(&jit);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayLiterals.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayLiterals.cpp
+index 0420d12e1f..47d6cca0d8 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayLiterals.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayLiterals.cpp
+@@ -53,6 +53,8 @@ static Jump branchIfEitherIsNaN(CCallHelpers& jit, FPRReg first, FPRReg second)
+     AssemblerLabel branch = jit.m_assembler.labelIgnoringWatchpoints();
+     jit.m_assembler.nop();
+     return Jump(branch, ARM64Assembler::JumpCondition, ARM64Assembler::ConditionVS);
++#elif CPU(PPC64)
++    return jit.branchIfEitherDoubleIsNaN(first, second);
+ #else
+     if (jit.supportsAVX())
+         jit.m_assembler.vucomisd_rr(second, first);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayPush.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayPush.cpp
+index 997e849803..c15e081771 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsArrayPush.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsArrayPush.cpp
+@@ -35,7 +35,7 @@ static_assert(std::is_same_v<decltype(&operationAOTAppendIterable), OperationRet
+ static_assert(std::is_same_v<decltype(&operationAOTDestructureIterable), OperationReturnType<void> (JIT_OPERATION_ATTRIBUTES *)(Instance*, EncodedJSValue, uint32_t, EncodedJSValue*)>);
+ static_assert(gprOf(StubRegister::A1) == operationArgumentGPR(1) && gprOf(StubRegister::A2) == operationArgumentGPR(2));
+ 
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+ static constexpr StubRegister arrayPushSavedNumberRegister = StubRegister::T12;
+ static constexpr StubRegister arrayPushButterflyRegister = StubRegister::T13;
+ #elif CPU(X86_64)
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsArrays.h b/Source/JavaScriptCore/aot/stubs/AOTStubsArrays.h
+index 7ce8878946..21282c2ff4 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsArrays.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsArrays.h
+@@ -61,7 +61,7 @@ constexpr ArrayElementKind arrayElementKindOf(IndexingType indexingType)
+ inline constexpr StubRegister arrayPushKindRegister = StubRegister::A0;
+ inline constexpr StubRegister arrayAllocationScratchRegister = StubRegister::A0;
+ inline constexpr StubRegister arrayStorageRegister = StubRegister::A5;
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+ inline constexpr StubRegister arrayPushKindRegister = StubRegister::T11;
+ inline constexpr StubRegister arrayAllocationScratchRegister = StubRegister::T11;
+ inline constexpr StubRegister arrayStorageRegister = StubRegister::T12;
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCallAdapters.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCallAdapters.cpp
+index 3d4ae2f573..801c9e89fc 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCallAdapters.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCallAdapters.cpp
+@@ -344,6 +344,8 @@ static void emitThrowFromAdapter(StubAssembler& jit, Label afterCall, StubKey ta
+ {
+ #if CPU(ARM64)
+     jit.loadLabelAddress(afterCall, CCallHelpers::linkRegister);
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     jit.loadLabelAddress(afterCall, CCallHelpers::s_scratchRegister);
+     jit.push(CCallHelpers::s_scratchRegister);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.cpp
+index b87c6f10b2..bfbac34332 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.cpp
+@@ -43,9 +43,9 @@ static_assert([] {
+     return noOverlap(frameRecordGPR, stackWordGPR, listReturnAddressGPR, calleeGPR, valueEntryGPR, instanceGPR, cellCageBaseGPR);
+ }());
+ #else
+-static constexpr GPRReg frameRecordGPR = ARM64Registers::x12;
+-static constexpr GPRReg stackWordGPR = ARM64Registers::x13;
+-static constexpr GPRReg listReturnAddressGPR = ARM64Registers::x14;
++static constexpr GPRReg frameRecordGPR = gprOf(StubRegister::T12);
++static constexpr GPRReg stackWordGPR = gprOf(StubRegister::T13);
++static constexpr GPRReg listReturnAddressGPR = gprOf(StubRegister::T14);
+ 
+ static_assert([] {
+     for (unsigned index = 0; index < numberOfDirectArgumentGPRs; ++index) {
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.h b/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.h
+index 27bb6e98ac..fb58ff321b 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCallFrames.h
+@@ -22,7 +22,7 @@ struct EngineCalleeFrame {
+         { GPRInfo::numberTagRegister, -8 },
+         { GPRInfo::notCellMaskRegister, -16 },
+     } };
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+     static constexpr std::array<AdapterFrame::SavedRegister, 0> savedRegisters { };
+ #endif
+     static constexpr unsigned saveAreaSize = savedRegisters.size() * sizeof(CPURegister);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCalls.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCalls.cpp
+index 631dc8b6fc..084eec8304 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCalls.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCalls.cpp
+@@ -573,6 +573,9 @@ static void preservingOperandsOfCall(StubAssembler& jit, const Functor& functor)
+ #if CPU(ARM64)
+     static_assert(numberOfArgumentGPRs == 8);
+     jit.preserving({ thisGPR, calleeGPR, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3), argumentGPR(4), argumentGPR(5), argumentGPR(6), argumentGPR(7) }, functor);
++#elif CPU(PPC64)
++    static_assert(numberOfArgumentGPRs == 6);
++    jit.preserving({ thisGPR, calleeGPR, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3), argumentGPR(4), argumentGPR(5) }, functor);
+ #else
+     static_assert(numberOfArgumentGPRs == 4);
+     jit.preserving({ thisGPR, calleeGPR, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3) }, functor);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp
+index 2cfaac0af8..d8dc26b97d 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsConstants.cpp
+@@ -134,8 +134,11 @@ static void unlock(StubAssembler& jit, Address lock)
+ {
+ #if CPU(X86_64)
+     jit.store32(TrustedImm32(0), lock);
+-#else
++#elif CPU(ARM64)
+     jit.storeRel32(ARM64Registers::zr, lock);
++#else
++    jit.move(TrustedImm32(0), CCallHelpers::dataTempRegister);
++    jit.storeRel32(CCallHelpers::dataTempRegister, lock);
+ #endif
+ }
+ 
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
+index b1571987f9..1c34c58950 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineResumption.cpp
+@@ -499,9 +499,12 @@ void generateEnterSavedFrame(StubAssembler& jit)
+     emitAdapterEpilogue(jit);
+ }
+ 
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+ void emitMoveRegistersSavedInFrame(StubAssembler& jit, GPRReg word, unsigned shift, RegistersSavedInFrame direction)
+ {
++#if CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
++#else
+     auto move = [&](GPRReg first, GPRReg second, int32_t offset) {
+         if (direction == RegistersSavedInFrame::AreRestored)
+             jit.loadPair64(fp, TrustedImm32(offset), first, second);
+@@ -519,6 +522,7 @@ void emitMoveRegistersSavedInFrame(StubAssembler& jit, GPRReg word, unsigned shi
+     isDone.append(jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(1 << shift)));
+     move(ARM64Registers::x19, ARM64Registers::x20, -48);
+     isDone.link(&jit);
++#endif
+ }
+ #elif CPU(X86_64)
+ static constexpr int32_t savedPreservedRegisterBit = SavedFrame::functionSavesPreservedRegister >> SavedFrame::liveSlotMapOffsetBits;
+@@ -562,7 +566,7 @@ static void emitLoadNumbersOfWords(StubAssembler& jit, GPRReg saved, GPRReg kept
+     jit.add32(TrustedImm32(1), inFrame);
+     jit.urshift32(TrustedImm32(2), inFrame);
+     jit.getEffectiveAddress(BaseIndex(skippedAtBottom, inFrame, CCallHelpers::TimesTwo), inFrame);
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+     static_assert(SavedFrame::skippedAtTopFor(3) == 6 && SavedFrame::skippedAtTopFor(1) == 2);
+     jit.addLeftShift64(skippedAtBottom, inFrame, TrustedImm32(1), inFrame);
+ #endif
+@@ -626,9 +630,12 @@ static void emitCopyFrameToStack(StubAssembler& jit, const RestoredFrame& frame)
+         jit.jump().linkTo(isMoved, &jit);
+     });
+ }
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+ static void emitCopyFrameToStack(StubAssembler& jit, const RestoredFrame& frame)
+ {
++#if CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
++#else
+     const auto [saved, mode, value, count, source] = frame;
+     const GPRReg destination = jit.allocateScratch(StubRegister::T10);
+     const GPRReg first = jit.allocateScratch(StubRegister::T12);
+@@ -662,6 +669,7 @@ static void emitCopyFrameToStack(StubAssembler& jit, const RestoredFrame& frame)
+     jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(4), count).linkTo(next, &jit);
+     isMoved.link(&jit);
+     isEmpty.link(&jit);
++#endif
+ }
+ #endif
+ 
+@@ -711,7 +719,7 @@ static void emitContinueAtSite(StubAssembler& jit, const RestoredFrame& frame)
+     jit.store64(value, Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.exceptions.thrownValue)));
+ #if CPU(X86_64)
+     jit.push(resumeAddress);
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+     jit.move(resumeAddress, CCallHelpers::linkRegister);
+ #endif
+     jit.jumpToStub(handleException(false));
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
+index 8d737edd85..a5131c9093 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsCoroutineSuspension.cpp
+@@ -168,7 +168,7 @@ static void emitBranchUnlessCallIsAwaited(StubAssembler& jit, ReturnAddressToLoo
+     jit.load32SignedExtendTo64(returnAddress.at(offsetOfDisplacement), scratch);
+     jit.getEffectiveAddress(BaseIndex(returnAddress.gpr(), scratch, CCallHelpers::TimesOne, offsetAfterCall + static_cast<int32_t>(sizeOfHeadOfAwaitStub)), scratch);
+     otherwise.append(jit.branchPtr(CCallHelpers::NotEqual, scratch, awaitStub));
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+     RELEASE_ASSERT(!sizeOfHeadOfAwaitStub);
+     constexpr int32_t branchWithLink = static_cast<int32_t>(0x94000000u);
+     constexpr int32_t displacementMask = 0x3ffffff;
+@@ -335,6 +335,8 @@ static void emitReturnToCallerOfFunction(StubAssembler& jit, GPRReg scratch, Lab
+     jit.loadLabelAddress(returnToCallerOfFunction, scratch);
+     jit.storePtr(scratch, Address(sp));
+     jit.ret();
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     jit.loadLabelAddress(returnToCallerOfFunction, scratch);
+     jit.m_assembler.ret(scratch);
+@@ -442,14 +444,14 @@ static void emitSuspend(StubAssembler& jit, Entry operation, GPRReg siteWord, La
+ struct FrameCopyRegisters { GPRReg subject, saved, count, cursor, word, second; };
+ #if CPU(X86_64)
+ static constexpr StubRegister secondRegisterOfFrameCopy = StubRegister::A0;
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+ static constexpr StubRegister secondRegisterOfFrameCopy = StubRegister::T10;
+ #endif
+ 
+ #if CPU(X86_64)
+ struct FrameCopyScratch { };
+ static FrameCopyScratch allocateFrameCopyScratch(StubAssembler&) { return { }; }
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+ struct FrameCopyScratch { GPRReg destination; FPRReg firstVector, secondVector; };
+ static FrameCopyScratch allocateFrameCopyScratch(StubAssembler& jit)
+ {
+@@ -496,6 +498,8 @@ static void emitCopyFrameWords(StubAssembler& jit, const FrameCopyRegisters& reg
+     isPair.link(&jit);
+     isEmpty.link(&jit);
+     isMoved.link(&jit);
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #elif CPU(ARM64)
+     const auto [destination, firstVector, secondVector] = scratch;
+     RELEASE_ASSERT(noOverlap(subject, saved, count, source, destination, word, second));
+@@ -583,7 +587,7 @@ static void emitSubtractNumberOfWordsSkippedAtTop(StubAssembler& jit, GPRReg sit
+     Jump savesFewer = jit.branch32(CCallHelpers::NotEqual, scratch, TrustedImm32(bothRegisters));
+     jit.sub32(TrustedImm32(2), number);
+     savesFewer.link(&jit);
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+     static_assert(SavedFrame::skippedAtTopOf(3u << SavedFrame::liveSlotMapOffsetBits) == 6 && SavedFrame::skippedAtTopOf(1u << SavedFrame::liveSlotMapOffsetBits) == 2);
+     extractBits(jit, siteWord, SavedFrame::liveSlotMapOffsetBits, SavedFrame::savedRegisterBits, scratch);
+     jit.lshift32(TrustedImm32(1), scratch);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsHashTables.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsHashTables.cpp
+index 53ed4359b2..6f32f54968 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsHashTables.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsHashTables.cpp
+@@ -91,7 +91,7 @@ void emitHashOfBits(StubAssembler& jit, GPRReg key, GPRReg hash, GPRReg scratch,
+     jit.xor64(key, hash);
+     jit.load64(Address(instanceGPR, offsetOfHashSecrets + sizeof(uint64_t)), scratch);
+     jit.xor64(key, scratch);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.mul64(hash, scratch, scratch2);
+     jit.uMulHigh64(hash, scratch, hash);
+     jit.xor64(scratch2, hash);
+@@ -107,7 +107,7 @@ void emitHashOfKeyBits(StubAssembler& jit, GPRReg key, GPRReg hash, GPRReg scrat
+ {
+     ASSERT(noOverlap(key, hash, scratch));
+     jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(numbers.keyMultiplierOfTables)), hash);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.mul64(key, hash, scratch);
+     jit.uMulHigh64(key, hash, hash);
+ #else
+@@ -1016,7 +1016,7 @@ static void emitFindStringKey(StubAssembler& jit, const HashTableRegisters& regi
+ 
+ static void emitMultiplyInto(StubAssembler& jit, GPRReg low, GPRReg high, GPRReg scratch)
+ {
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.mul64(low, high, scratch);
+     jit.uMulHigh64(low, high, high);
+     jit.move(scratch, low);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsKnownFieldStores.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsKnownFieldStores.cpp
+index 65961ef3a1..72f22e5ef1 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsKnownFieldStores.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsKnownFieldStores.cpp
+@@ -220,7 +220,7 @@ static void branchUnlessKindIsDueToBeRemembered(StubAssembler& jit, [[maybe_unus
+     constexpr int32_t storesPerRememberedKind = 16;
+     constexpr int32_t step = (UINT8_MAX + 1) / storesPerRememberedKind;
+     constexpr int32_t offsetOfCounter = AOT_INSTANCE_OFFSET(propertyCaches.storesBeforeNextRememberedKind);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.load8(Address(instanceGPR, offsetOfCounter), scratch);
+     jit.sub32(TrustedImm32(step), scratch);
+     jit.store8(scratch, Address(instanceGPR, offsetOfCounter));
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.cpp
+index 7245016916..e30165c8bf 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.cpp
+@@ -160,6 +160,8 @@ static void storeRegisterBanks(StubAssembler& jit)
+     }
+     for (unsigned i = 0; i < 32; i += 2)
+         jit.storePairDouble(static_cast<FPRReg>(ARM64Registers::q0 + i), static_cast<FPRReg>(ARM64Registers::q0 + i + 1), Address(sp, (numberOfStoredGPRs + i) * 8));
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     for (unsigned i = 0; i < 16; ++i)
+         jit.store64(static_cast<GPRReg>(X86Registers::eax + i), Address(sp, i * 8));
+@@ -181,6 +183,8 @@ static void loadRegisterBanks(StubAssembler& jit)
+     }
+     for (unsigned i = 0; i < 32; i += 2)
+         jit.loadPairDouble(Address(sp, (numberOfStoredGPRs + i) * 8), static_cast<FPRReg>(ARM64Registers::q0 + i), static_cast<FPRReg>(ARM64Registers::q0 + i + 1));
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     for (unsigned i = 0; i < 16; ++i) {
+         GPRReg reg = static_cast<GPRReg>(X86Registers::eax + i);
+@@ -204,6 +208,8 @@ static void dumpRegistersAndThrow(StubAssembler& jit, ThrowSiteSource source)
+     jit.emitFunctionPrologue();
+     storeRegisterBanks(jit);
+     jit.move(CCallHelpers::linkRegister, site);
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     if (isFrameless)
+         jit.emitFunctionPrologue();
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.h b/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.h
+index f0ca825427..90b08a9de0 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsOperations.h
+@@ -164,8 +164,8 @@ constexpr std::span<const GPRReg> registersThatPreservingCallsTakeArgumentsIn()
+ {
+ #if CPU(X86_64)
+     static constexpr GPRReg registers[] = { X86Registers::eax, X86Registers::r10 };
+-#elif CPU(ARM64)
+-    static constexpr GPRReg registers[] = { ARM64Registers::x10, ARM64Registers::x11, ARM64Registers::x13, ARM64Registers::x14 };
++#elif CPU(ARM64) || CPU(PPC64)
++    static constexpr GPRReg registers[] = { gprOf(StubRegister::T10), gprOf(StubRegister::T11), gprOf(StubRegister::T13), gprOf(StubRegister::T14) };
+ #endif
+     return registers;
+ }
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsPolls.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsPolls.cpp
+index c14bbefb5c..900795e64d 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsPolls.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsPolls.cpp
+@@ -139,6 +139,8 @@ void generatePollAtLoop(StubAssembler& jit)
+     hasThrown.link(&jit);
+     jit.emitFunctionEpilogue();
+     jit.jumpToStub(handleException(true));
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     constexpr GPRReg scratch = ARM64Registers::x17;
+     jit.emitFunctionPrologue();
+@@ -173,6 +175,8 @@ void generatePollBeforeEntering(StubAssembler& jit)
+ 
+     doesNotFit.link(&jit);
+     jit.addPtr(TrustedImm32(sizeof(void*)), sp);
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     constexpr GPRReg siteReturnAddress = ARM64Registers::x16;
+     Jump doesNotFit = jit.branchPtr(CCallHelpers::Below, sp, StubAssembler::softStackLimitWord());
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.cpp
+index c08ec959a5..119f041f66 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.cpp
+@@ -1724,7 +1724,7 @@ void loadFrontCell(StubAssembler& jit, SlotAccess access, const FrontProbeRegist
+ Jump branchUnlessOwnInlineValue(StubAssembler& jit, GPRReg column, GPRReg cell, GPRReg scratch)
+ {
+     RELEASE_ASSERT(noOverlap(column, cell, scratch));
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.xorLeftShift64(cell, column, TrustedImm32(nameShiftInCell), scratch);
+     jit.urshift64(TrustedImm32(locationShiftInCell), scratch);
+     return jit.branchTest64(CCallHelpers::NonZero, scratch);
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.h b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.h
+index 14f024215b..fc587064b8 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.h
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertyProbes.h
+@@ -30,7 +30,7 @@ void loadProxySlotKey(StubAssembler&, SlotForm, GPRReg header, GPRReg key, JumpL
+ #if CPU(X86_64)
+ inline constexpr StubRegister readSiteCacheRegister = StubRegister::A1;
+ inline constexpr StubRegister storeSiteCacheRegister = StubRegister::A2;
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+ inline constexpr StubRegister readSiteCacheRegister = StubRegister::T15;
+ inline constexpr StubRegister storeSiteCacheRegister = StubRegister::T15;
+ #endif
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertySiteCaches.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertySiteCaches.cpp
+index 9f9d036268..449d408a6b 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsPropertySiteCaches.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsPropertySiteCaches.cpp
+@@ -74,6 +74,8 @@ void countSiteCacheMiss(StubAssembler& jit, GPRReg site, GPRReg scratch, JumpLis
+     jit.sub32(TrustedImm32(1), missesLeft);
+     jit.store16(missesLeft, Address(scratch));
+     isDueForRefill.append(jit.branchTest32(CCallHelpers::NonZero, missesLeft, TrustedImm32(UINT16_MAX + 1)));
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     static_assert(SiteCacheState::offsetMask == (UINT16_MAX & ~(alignof(Slot) - 1)) >> SiteCacheState::slotAddressShift);
+     jit.zeroExtend16To32(site, scratch);
+@@ -94,6 +96,8 @@ void countMissOfEmptySite(StubAssembler& jit, GPRReg site, GPRReg scratch, JumpL
+     jit.add32(TrustedImm32(step), scratch);
+     jit.store8(scratch, Address(instanceGPR, offsetOfCounter));
+     isDueForFill.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(UINT8_MAX + 1)));
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     jit.m_assembler.addb_im(step, offsetOfCounter, instanceGPR);
+     isDueForFill.append(Jump(jit.m_assembler.jCC(X86Assembler::ConditionC)));
+@@ -115,6 +119,8 @@ void countMissOfPlace(StubAssembler& jit, GPRReg distance, GPRReg scratch, JumpL
+     jit.add32(TrustedImm32(step), misses);
+     jit.store8(misses, Address(scratch));
+     isSample.append(jit.branchTest32(CCallHelpers::NonZero, misses, TrustedImm32(UINT8_MAX + 1)));
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     jit.m_assembler.addb_im(step, static_cast<int32_t>(InstanceLayout::offsetOfMissesOfPlaces), instanceGPR, scratch, 0);
+     isSample.append(Jump(jit.m_assembler.jCC(X86Assembler::ConditionC)));
+@@ -132,6 +138,8 @@ void goOnWhileSamplesOfPlaceAreLeftOut(StubAssembler& jit, GPRReg scratchOfCount
+     jit.store8(leftOut, Address(scratchOfCount, 1));
+     jit.jump().linkTo(isCounted, &jit);
+     isDue.link(&jit);
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     jit.m_assembler.subb_im(1, static_cast<int32_t>(InstanceLayout::offsetOfMissesOfPlaces) + 1, instanceGPR, scratchOfCount, 0);
+     Jump(jit.m_assembler.jCC(X86Assembler::ConditionNC)).linkTo(isCounted, &jit);
+@@ -188,6 +196,8 @@ static void loadFromValueSlotAtSite(StubAssembler& jit, const SiteRegisters& reg
+     jit.m_assembler.cmovq_rr(X86Assembler::ConditionE, registers.receiver, holder);
+     jit.m_assembler.btw_ir(isOutOfLineBitInHeaderOfSite, header);
+     jit.m_assembler.cmovq_mr(X86Assembler::ConditionC, JSObject::butterflyOffset(), holder, holder);
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #elif CPU(ARM64)
+     jit.moveConditionallyTest64(CCallHelpers::Zero, holder, holder, registers.receiver, holder);
+     jit.loadPtr(Address(holder, JSObject::butterflyOffset()), result);
+@@ -839,6 +849,8 @@ static CCallHelpers::Jump countHitOfFurtherAnswer(StubAssembler& jit, [[maybe_un
+     jit.add32(TrustedImm32(1), scratch);
+     jit.store8(scratch, Address(instanceGPR, offsetOfCounter));
+     return jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(UINT8_MAX + 1));
++#elif CPU(PPC64)
++    AOT_NOT_YET_ON_PPC64();
+ #else
+     jit.m_assembler.addb_im(1, offsetOfCounter, instanceGPR);
+     return CCallHelpers::Jump(jit.m_assembler.jCC(X86Assembler::ConditionC));
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsStringConversions.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsStringConversions.cpp
+index a316af64d2..6f40f0ceb6 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsStringConversions.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsStringConversions.cpp
+@@ -168,7 +168,7 @@ void generateIntegerToString(StubAssembler& jit)
+ {
+     const GPRReg result = jit.result();
+     const GPRReg value = jit.operand(0);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     const GPRReg first = jit.allocateScratch(StubRegister::T12);
+     const GPRReg second = jit.allocateScratch(StubRegister::T13);
+     const GPRReg high = jit.allocateScratch(StubRegister::T14);
+@@ -206,7 +206,7 @@ void generateIntegerToString(StubAssembler& jit)
+     jit.xor64(first, second);
+     jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(numbers.hashSecrets[0])), high);
+     jit.xor64(high, first);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.uMulHigh64(first, second, high);
+     jit.mul64(second, first);
+ #else
+diff --git a/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp b/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp
+index 42e9ecf630..05c8392e46 100644
+--- a/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp
++++ b/Source/JavaScriptCore/aot/stubs/AOTStubsValues.cpp
+@@ -903,7 +903,7 @@ static void emitFrontEndThatMakesText(StubAssembler& jit, Entry rawOperation)
+     jit.xor64(first, second);
+     jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(numbers.hashSecrets)), high);
+     jit.xor64(high, first);
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     jit.uMulHigh64(first, second, high);
+     jit.mul64(second, first);
+ #else
+diff --git a/Source/JavaScriptCore/aot/tests/AOTMachineFrameTests.cpp b/Source/JavaScriptCore/aot/tests/AOTMachineFrameTests.cpp
+index 24067b5b0f..e8d63bacc4 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTMachineFrameTests.cpp
++++ b/Source/JavaScriptCore/aot/tests/AOTMachineFrameTests.cpp
+@@ -740,7 +740,7 @@ static void checkFrameTestSavesOfSavedFrame(TestProcedure& test)
+     RegisterMask used = test.procedure().allocation().usedCalleeSaves();
+     AOT_FRAME_TEST_CHECK(test, !file.calleeSavedIn(Bank::FP) && !(saves & ~file.calleeSavedIn(Bank::GP)));
+     AOT_FRAME_TEST_CHECK(test, maskOf(frame.calleeSavesClobberedAtSuspensions()) == (saves & file.calleeSavedClobberedAtSuspensions));
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+     RegisterMask shortestRun = 0;
+     for (size_t index = suspensionClobberedGPRs.size(); (used & ~shortestRun) && index; index -= 2)
+         shortestRun |= maskOf(Reg(suspensionClobberedGPRs[index - 1])) | maskOf(Reg(suspensionClobberedGPRs[index - 2]));
+diff --git a/Source/JavaScriptCore/aot/tests/AOTMachineTesting.cpp b/Source/JavaScriptCore/aot/tests/AOTMachineTesting.cpp
+index 2622406a7c..840650beca 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTMachineTesting.cpp
++++ b/Source/JavaScriptCore/aot/tests/AOTMachineTesting.cpp
+@@ -113,7 +113,7 @@ struct TestProcedure::Storage {
+     bool didGenerate { false };
+ };
+ 
+-#if CPU(ARM64)
++#if CPU(ARM64) || CPU(PPC64)
+ static constexpr std::array<GPRReg, 10> gprsKeptByTestWrapper {
+     ARM64Registers::x19, ARM64Registers::x20, ARM64Registers::x21, ARM64Registers::x22, ARM64Registers::x23,
+     ARM64Registers::x24, ARM64Registers::x25, ARM64Registers::x26, ARM64Registers::x27, ARM64Registers::x28,
+diff --git a/Source/JavaScriptCore/aot/tests/AOTRuntimeOperationTests.cpp b/Source/JavaScriptCore/aot/tests/AOTRuntimeOperationTests.cpp
+index 0c597b3305..18cd9a0e5e 100644
+--- a/Source/JavaScriptCore/aot/tests/AOTRuntimeOperationTests.cpp
++++ b/Source/JavaScriptCore/aot/tests/AOTRuntimeOperationTests.cpp
+@@ -898,7 +898,7 @@ NEVER_INLINE static bool lookForCellsWithEyesOfCollector(JSGlobalObject* realm,
+         :
+         : "D"(instance), "S"(poll), "d"(s_maskedCellsOfRegistersAtPoll)
+         : "memory");
+-#elif CPU(ARM64)
++#elif CPU(ARM64) || CPU(PPC64)
+     static_assert(instanceGPR == ARM64Registers::x26);
+     asm volatile(
+         "mov x26, %0\n"
+diff --git a/Source/JavaScriptCore/assembler/LinkBuffer.cpp b/Source/JavaScriptCore/assembler/LinkBuffer.cpp
+index b34c2315be..e4ae1a3c2a 100644
+--- a/Source/JavaScriptCore/assembler/LinkBuffer.cpp
++++ b/Source/JavaScriptCore/assembler/LinkBuffer.cpp
+@@ -876,6 +876,10 @@ void LinkBuffer::finalizeRecords() { RELEASE_ASSERT_NOT_REACHED(); }
+ void LinkBuffer::recordExternalLink(AssemblerLabel, const void*) { RELEASE_ASSERT_NOT_REACHED(); }
+ void LinkBuffer::didLinkCall(Call, AssemblerLabel, const void*) { RELEASE_ASSERT_NOT_REACHED(); }
+ void LinkBuffer::didLinkJump(Jump, AssemblerLabel, BranchEncoding, const void*) { RELEASE_ASSERT_NOT_REACHED(); }
++#if CPU(PPC64) && ENABLE(AOT)
++// PC-relative addresses within ahead-of-time compiled code, which PPC64 does not compile yet.
++bool LinkBuffer::link(Label, RelocationKind, Label) { AOT_NOT_YET_ON_PPC64(); }
++#endif
+ 
+ #endif // CPU(X86_64) || CPU(ARM64)
+ 
+diff --git a/Source/JavaScriptCore/assembler/LinkBuffer.h b/Source/JavaScriptCore/assembler/LinkBuffer.h
+index e35aedb82d..de02af97ac 100644
+--- a/Source/JavaScriptCore/assembler/LinkBuffer.h
++++ b/Source/JavaScriptCore/assembler/LinkBuffer.h
+@@ -277,7 +277,7 @@ public:
+             recordExternalLink(target, value.untaggedPtr());
+     }
+ 
+-#if CPU(X86_64) || CPU(ARM64)
++#if CPU(X86_64) || CPU(ARM64) || (CPU(PPC64) && ENABLE(AOT))
+     [[nodiscard]] JS_EXPORT_PRIVATE bool link(Label site, RelocationKind, Label target);
+ #endif
+ 
+diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+index e980fa7524..939914a4e3 100644
+--- a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
+@@ -5513,7 +5513,130 @@ public:
+         return CodePtr<resultTag>(PPC64Assembler::readCallTarget(call.dataLocation()));
+     }
+ 
++    // Shifted-operand forms that ARM64 has in one instruction. dataTempRegister holds the shifted operand,
++    // so n, m and d may be the same register.
++    void addLeftShift64(RegisterID n, RegisterID m, TrustedImm32 amount, RegisterID d)
++    {
++        lshift64(m, amount, dataTempRegister);
++        add64(n, dataTempRegister, d);
++    }
++
++    void xorLeftShift64(RegisterID n, RegisterID m, TrustedImm32 amount, RegisterID d)
++    {
++        lshift64(m, amount, dataTempRegister);
++        xor64(n, dataTempRegister, d);
++    }
++
++    void subLeftShift64(RegisterID n, RegisterID m, TrustedImm32 amount, RegisterID d)
++    {
++        lshift64(m, amount, dataTempRegister);
++        sub64(n, dataTempRegister, d);
++    }
++
++    void addLeftShift32(RegisterID n, RegisterID m, TrustedImm32 amount, RegisterID d)
++    {
++        lshift32(m, amount, dataTempRegister);
++        add32(n, dataTempRegister, d);
++    }
++
++    void xorLeftShift32(RegisterID n, RegisterID m, TrustedImm32 amount, RegisterID d)
++    {
++        lshift32(m, amount, dataTempRegister);
++        xor32(n, dataTempRegister, d);
++    }
++
++    // dest = src + the low 32 bits of srcExtend, zero-extended.
++    void addZeroExtend64(RegisterID src, RegisterID srcExtend, RegisterID dest)
++    {
++        zeroExtend32ToWord(srcExtend, dataTempRegister);
++        add64(src, dataTempRegister, dest);
++    }
++
++    Jump branchOr32(ResultCondition cond, RegisterID src, RegisterID dest)
++    {
++        or32(src, dest);
++        return branchTest32(cond, dest);
++    }
++
++    // Places the low 32 bits of src truncated to int64 in dest. Branches if src may be outside int64: fctidz saturates
++    // to INT64_MIN or INT64_MAX there, and gives INT64_MIN for NaN, so it branches for those two values.
++    Jump branchTruncateDoubleToInt32ViaInt64(FPRegisterID src, RegisterID dest)
++    {
++        truncateDoubleToInt64(src, dest);
++        // dest ^ (dest >> 63) is INT64_MAX for just those two; rotated left by one, it is -2, and nothing else is.
++        m_assembler.sradi(dataTempRegister, dest, 63);
++        m_assembler.xor_(dataTempRegister, dataTempRegister, dest);
++        m_assembler.rldicl(dataTempRegister, dataTempRegister, 1, 0);
++        m_assembler.cmpdi(0, dataTempRegister, -2);
++        Jump failed = Jump(m_assembler.emitUnlinkedBranch(12, 2));
++        zeroExtend32ToWord(dest, dest);
++        return failed;
++    }
++
++    // Sets the flags as ARM64's tst does; the condition is read by whoever reads the flags.
++    void test32(ResultCondition, RegisterID reg, TrustedImm32 mask = TrustedImm32(-1))
++    {
++        testOnFlags32(reg, mask);
++    }
++
++    // fcmpu sets CR0[UN] when either operand is NaN.
++    Jump branchIfEitherDoubleIsNaN(FPRegisterID left, FPRegisterID right)
++    {
++        m_assembler.fcmpu(0, left, right);
++        return Jump(m_assembler.emitUnlinkedBranch(12, 3));
++    }
++
++    // Memory operands that the other 64-bit ports take.
++    Jump branch64(RelationalCondition cond, Address left, TrustedImm32 right)
++    {
++        load64(left, memoryTempRegister);
++        return branch64(cond, memoryTempRegister, right);
++    }
++
++    Jump branch32(RelationalCondition cond, BaseIndex left, TrustedImm32 right)
++    {
++        load32(left, dataTempRegister);
++        return branch32(cond, dataTempRegister, right);
++    }
++
++    Jump branchTest32(ResultCondition cond, BaseIndex address, TrustedImm32 mask = TrustedImm32(-1))
++    {
++        load32(address, memoryTempRegister);
++        return branchTest32(cond, memoryTempRegister, mask);
++    }
++
++    void or32(Address src, RegisterID dest)
++    {
++        load32(src, dataTempRegister);
++        or32(dataTempRegister, dest);
++    }
++
++    void swapDouble(FPRegisterID reg1, FPRegisterID reg2)
++    {
++        if (reg1 == reg2)
++            return;
++        moveDouble(reg1, fpTempRegister);
++        moveDouble(reg2, reg1);
++        moveDouble(fpTempRegister, reg2);
++    }
++
++    void loadPairDouble(Address src, FPRegisterID dest1, FPRegisterID dest2)
++    {
++        loadDouble(src, dest1);
++        loadDouble(src.withOffset(8), dest2);
++    }
++
++    void storePairDouble(FPRegisterID src1, FPRegisterID src2, Address dest)
++    {
++        storeDouble(src1, dest);
++        storeDouble(src2, dest.withOffset(8));
++    }
++
+ #if ENABLE(AOT)
++// Marks what ahead-of-time compiled code does not yet do on PPC64. It is only reached by compiling an image, which
++// PPC64 refuses until the image back end is ported.
++#define AOT_NOT_YET_ON_PPC64() RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("Ahead-of-time compilation is not yet supported on PPC64")
++
+     // Numbers and words of an ahead-of-time compiled image, known once the image is linked.
+ 
+     // lis dest, 0; ori dest, dest, 0: a 32-bit number, zero-extended once ori fills the low half.
+@@ -5523,18 +5646,157 @@ public:
+     {
+         RELEASE_ASSERT(dest != PPC64Registers::r0 && dest != stackPointerRegister);
+         Label start = label();
+-        m_assembler.li(dest, 0);
++        m_assembler.addi(dest, PPC64Registers::r0, 0); // li
+         m_assembler.oris(dest, dest, 0);
+         m_assembler.ori(dest, dest, 0);
+         return start;
+     }
+ 
++    // The address of a place in the image, known once it is linked.
++    Label movePCRelativeAddress(RegisterID, PCRelativeReach)
++    {
++        AOT_NOT_YET_ON_PPC64();
++    }
++
++    Label loadPCRelative64(RegisterID)
++    {
++        AOT_NOT_YET_ON_PPC64();
++    }
++
++    // Words of the instance, a distance from the instance register that is known once the image is linked:
++    // addis puts the high half (adjusted for the sign of the low half) on the instance, and a D-form access adds the
++    // low half, so each reaches 2 GB either way. A load uses its destination as the base; the rest use memoryTempRegister.
++    Label moveInstanceAddress(RegisterID instance, RegisterID dest)
++    {
++        RELEASE_ASSERT(dest != PPC64Registers::r0);
++        Label start = label();
++        m_assembler.addis(dest, instance, 0);
++        m_assembler.addi(dest, dest, 0);
++        return start;
++    }
++
++#define DEFINE_LOAD_INSTANCE_WORD(name, instruction) \
++    Label name(RegisterID instance, RegisterID dest) \
++    { \
++        RELEASE_ASSERT(dest != PPC64Registers::r0); \
++        Label start = label(); \
++        m_assembler.addis(dest, instance, 0); \
++        m_assembler.instruction(dest, 0, dest); \
++        return start; \
++    }
++    DEFINE_LOAD_INSTANCE_WORD(loadInstanceWord8, lbz)
++    DEFINE_LOAD_INSTANCE_WORD(loadInstanceWord16, lhz)
++    DEFINE_LOAD_INSTANCE_WORD(loadInstanceWord32, lwz)
++    DEFINE_LOAD_INSTANCE_WORD(loadInstanceWord64, ld)
++#undef DEFINE_LOAD_INSTANCE_WORD
++
++    Label loadInstanceDouble(RegisterID instance, FPRegisterID dest)
++    {
++        Label start = label();
++        m_assembler.addis(memoryTempRegister, instance, 0);
++        m_assembler.lfd(dest, 0, memoryTempRegister);
++        return start;
++    }
++
++#define DEFINE_STORE_INSTANCE_WORD(name, instruction, Source) \
++    Label name(Source source, RegisterID instance) \
++    { \
++        Label start = label(); \
++        m_assembler.addis(memoryTempRegister, instance, 0); \
++        m_assembler.instruction(source, 0, memoryTempRegister); \
++        return start; \
++    }
++    DEFINE_STORE_INSTANCE_WORD(storeInstanceWord8, stb, RegisterID)
++    DEFINE_STORE_INSTANCE_WORD(storeInstanceWord16, sth, RegisterID)
++    DEFINE_STORE_INSTANCE_WORD(storeInstanceWord32, stw, RegisterID)
++    DEFINE_STORE_INSTANCE_WORD(storeInstanceWord64, std, RegisterID)
++    DEFINE_STORE_INSTANCE_WORD(storeInstanceDouble, stfd, FPRegisterID)
++#undef DEFINE_STORE_INSTANCE_WORD
++
++    // What each relocation covers, and how far it reaches. Calls and jumps between functions of an image are one
++    // b or bl (32 MB either way; farther ones go through branch islands), and conditional ones one bc (32 KB).
++    // The sizes of the PC-relative kinds stand for the prefixed POWER10 forms until the image back end chooses.
++    static constexpr int64_t branchReach = 32 * MB;
++    static constexpr int64_t conditionalBranchReach = 32 * KB;
++    static constexpr int64_t instanceWordReach = 0x7fff7fff;
++    static constexpr int64_t pcRelativeReach = 0x7fff0000;
++    static constexpr int64_t distance32Reach = 2 * GB;
++    static constexpr int64_t number32Reach = 4 * GB;
++
++    static constexpr unsigned relocationSize(RelocationKind kind)
++    {
++        switch (kind) {
++        case RelocationKind::Call:
++        case RelocationKind::Jump:
++        case RelocationKind::ConditionalJump:
++        case RelocationKind::TestBitJump:
++        case RelocationKind::Distance32:
++        case RelocationKind::NumberWord:
++            return 4;
++        case RelocationKind::ConditionalJumpThenNop:
++        case RelocationKind::TestBitJumpThenNop:
++        case RelocationKind::InvertedJumpThenJump:
++        case RelocationKind::AddressNear:
++        case RelocationKind::AddressFar:
++        case RelocationKind::Load64:
++        case RelocationKind::InstanceOffset:
++        case RelocationKind::InstanceAccess:
++            return 8;
++        case RelocationKind::Number32:
++            return 12;
++        case RelocationKind::ShortJump:
++        case RelocationKind::ShortConditionalJump:
++            return 0;
++        }
++        RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
++    }
++
++    static constexpr int64_t relocationReach(RelocationKind kind)
++    {
++        switch (kind) {
++        case RelocationKind::Call:
++        case RelocationKind::Jump:
++        case RelocationKind::InvertedJumpThenJump:
++            return branchReach;
++        case RelocationKind::ConditionalJump:
++        case RelocationKind::ConditionalJumpThenNop:
++        case RelocationKind::TestBitJump:
++        case RelocationKind::TestBitJumpThenNop:
++            return conditionalBranchReach;
++        case RelocationKind::AddressNear:
++        case RelocationKind::AddressFar:
++        case RelocationKind::Load64:
++            return pcRelativeReach;
++        case RelocationKind::Distance32:
++            return distance32Reach;
++        case RelocationKind::InstanceOffset:
++        case RelocationKind::InstanceAccess:
++            return instanceWordReach;
++        case RelocationKind::Number32:
++        case RelocationKind::NumberWord:
++            return number32Reach;
++        case RelocationKind::ShortJump:
++        case RelocationKind::ShortConditionalJump:
++            return 0;
++        }
++        RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
++    }
++
+     // Images are not yet compiled for PPC64, so there is nothing to link: an image of another processor is
+     // refused before its code is read. The relocations come with the image back end.
+     [[nodiscard]] static bool applyRelocation(RelocationKind, std::span<uint8_t>, size_t, size_t)
+     {
+-        RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("Ahead-of-time compiled images are not yet supported on PPC64");
+-        return false;
++        AOT_NOT_YET_ON_PPC64();
++    }
++
++    static void clearRelocation(RelocationKind, std::span<uint8_t>)
++    {
++        AOT_NOT_YET_ON_PPC64();
++    }
++
++    [[nodiscard]] static bool setRelocationDistance(RelocationKind, std::span<uint8_t>, int64_t)
++    {
++        AOT_NOT_YET_ON_PPC64();
+     }
+ #endif
+ 

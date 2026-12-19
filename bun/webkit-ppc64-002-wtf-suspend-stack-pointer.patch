@@ -1,15 +1,15 @@
-From 211c73ea6f05f91baf4133c7be9a6e1c083fc8ae Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
-Date: Sat, 19 Dec 2026 12:08:44 +1100
-Subject: [PATCH 6/6] WTF: read the interrupted stack pointer from the context
- on Linux PPC64
+Date: Sat, 19 Dec 2026 12:08:45 +1100
+Subject: [PATCH] WTF: read the interrupted stack pointer from the context on
+ Linux PPC64
 
 ---
  Source/WTF/wtf/posix/ThreadingPOSIX.cpp | 3 +++
  1 file changed, 3 insertions(+)
 
 diff --git a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp b/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
-index 2a6aa3a156..85d07258a0 100644
+index d4e2bef0f6..f25337b7a8 100644
 --- a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
 +++ b/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
 @@ -186,6 +186,9 @@ static inline void* interruptedStackPointer(ucontext_t* ucontext)

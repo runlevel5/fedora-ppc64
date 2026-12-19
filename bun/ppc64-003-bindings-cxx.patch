@@ -14,20 +14,27 @@ Subject: [PATCH] bindings: support powerpc64le in the C++ bindings and node:os
   there. The layout is still checked against the V8 headers.
 ---
  src/js/node/os.ts                             |  6 ++--
+ src/jsc/bindings/BunCompilers.cpp             |  5 +++
  src/jsc/bindings/BunProcess.cpp               |  6 ++++
+ src/jsc/bindings/BunSignalActions.cpp         |  7 ++++
  src/jsc/bindings/CPUFeatures.cpp              | 36 +++++++++++++++++++
+ src/jsc/bindings/highway_brotli_quick.cpp     | 19 +++++++---
+ src/jsc/bindings/highway_checksums.cpp        |  2 +-
+ src/jsc/bindings/highway_deflate.cpp          |  5 ++-
+ src/jsc/bindings/highway_inflate.cpp          | 10 ++++--
+ src/jsc/bindings/highway_zstd_stages.cpp      |  7 ++--
  .../bindings/v8/V8FunctionCallbackInfo.cpp    |  2 +-
  src/jsc/bindings/v8/V8FunctionCallbackInfo.h  | 23 +++++++-----
  .../bindings/v8/V8PropertyCallbackInfo.cpp    |  2 +-
  src/jsc/bindings/v8/V8PropertyCallbackInfo.h  | 25 ++++++++-----
  .../bindings/workaround-missing-symbols.cpp   |  7 ++--
- 8 files changed, 83 insertions(+), 24 deletions(-)
+ 15 files changed, 126 insertions(+), 36 deletions(-)
 
 diff --git a/src/js/node/os.ts b/src/js/node/os.ts
-index 39ca250ef..a676df803 100644
+index 7826058ef2..8184319616 100644
 --- a/src/js/node/os.ts
 +++ b/src/js/node/os.ts
-@@ -97,7 +97,7 @@ function bound(binding) {
+@@ -140,7 +140,7 @@ function bound(binding: Binding) {
      },
      cpus: lazyCpus(binding),
      endianness: function () {
@@ -36,7 +43,7 @@ index 39ca250ef..a676df803 100644
          ? "LE"
          : $bundleError("TODO: endianness");
      },
-@@ -159,7 +159,9 @@ function bound(binding) {
+@@ -202,7 +202,9 @@ function bound(binding: Binding) {
            ? process.platform === "freebsd"
              ? "amd64"
              : "x86_64"
@@ -47,11 +54,26 @@ index 39ca250ef..a676df803 100644
      },
      devNull: process.platform === "win32" ? "\\\\.\\nul" : "/dev/null",
      get EOL() {
+diff --git a/src/jsc/bindings/BunCompilers.cpp b/src/jsc/bindings/BunCompilers.cpp
+index 3fcbbb847b..837b3eaf84 100644
+--- a/src/jsc/bindings/BunCompilers.cpp
++++ b/src/jsc/bindings/BunCompilers.cpp
+@@ -4,5 +4,10 @@
+ 
+ extern "C" bool Bun__AOT__hasCompiler()
+ {
++#if CPU(PPC64)
++    // JavaScriptCore does not compile images for PPC64 yet: everything else runs, and --aot says it is unavailable.
++    return false;
++#else
+     return !JSC::isFeatureRemoved(JSC::RemovableFeature::ImageCompiler);
++#endif
+ }
 diff --git a/src/jsc/bindings/BunProcess.cpp b/src/jsc/bindings/BunProcess.cpp
-index fa0e96e81..45df9819e 100644
+index fd8dd23492..23b1c2995d 100644
 --- a/src/jsc/bindings/BunProcess.cpp
 +++ b/src/jsc/bindings/BunProcess.cpp
-@@ -205,6 +205,9 @@ static JSValue constructArch(VM& vm, JSObject* processObject)
+@@ -224,6 +224,9 @@ static JSValue constructArch(VM& vm, JSObject* processObject)
      return JSC::jsString(vm, makeAtomString("x64"_s));
  #elif CPU(ARM64)
      return JSC::jsString(vm, makeAtomString("arm64"_s));
@@ -61,7 +83,7 @@ index fa0e96e81..45df9819e 100644
  #else
  #error "Unknown architecture"
  #endif
-@@ -2987,6 +2990,9 @@ __attribute__((minsize)) static JSValue constructProcessConfigObject(VM& vm, JSO
+@@ -3238,6 +3241,9 @@ __attribute__((minsize)) static JSValue constructProcessConfigObject(VM& vm, JSO
  #elif CPU(ARM64)
      putDirectNamed(vm, variables, "host_arch"_s, JSC::jsString(vm, String("arm64"_s)));
      putDirectNamed(vm, variables, "target_arch"_s, JSC::jsString(vm, String("arm64"_s)));
@@ -71,8 +93,34 @@ index fa0e96e81..45df9819e 100644
  #else
  #error "Unsupported architecture"
  #endif
+diff --git a/src/jsc/bindings/BunSignalActions.cpp b/src/jsc/bindings/BunSignalActions.cpp
+index 115a2d44a4..6a2319b043 100644
+--- a/src/jsc/bindings/BunSignalActions.cpp
++++ b/src/jsc/bindings/BunSignalActions.cpp
+@@ -160,6 +160,9 @@ static bool isInCompiledCode(const ucontext_t& context)
+     uintptr_t instructionPointer = context.uc_mcontext.gregs[REG_RIP];
+ #elif OS(LINUX) && CPU(ARM64)
+     uintptr_t instructionPointer = context.uc_mcontext.pc;
++#elif OS(LINUX) && CPU(PPC64)
++    // gp_regs[PT_NIP]: the address of the faulting instruction.
++    uintptr_t instructionPointer = context.uc_mcontext.gp_regs[32];
+ #elif OS(FREEBSD) && CPU(X86_64)
+     uintptr_t instructionPointer = context.uc_mcontext.mc_rip;
+ #elif OS(FREEBSD) && CPU(ARM64)
+@@ -531,7 +534,11 @@ extern "C" void __real_abort();
+ extern "C" void __wrap_abort()
+ {
+     Bun::reinstallCrashHandlerForAbort();
++#if CPU(PPC64)
++    return __real_abort();
++#else
+     [[clang::musttail]] return __real_abort();
++#endif
+ }
+ #endif
+ 
 diff --git a/src/jsc/bindings/CPUFeatures.cpp b/src/jsc/bindings/CPUFeatures.cpp
-index 06355dcb7..42f330d44 100644
+index 06355dcb7f..42f330d44c 100644
 --- a/src/jsc/bindings/CPUFeatures.cpp
 +++ b/src/jsc/bindings/CPUFeatures.cpp
 @@ -129,12 +129,48 @@ static uint8_t aarch64_cpu_features()
@@ -124,8 +172,153 @@ index 06355dcb7..42f330d44 100644
  #else
  #error "Unknown architecture"
  #endif
+diff --git a/src/jsc/bindings/highway_brotli_quick.cpp b/src/jsc/bindings/highway_brotli_quick.cpp
+index 5f967e5f44..fbd1b27a30 100644
+--- a/src/jsc/bindings/highway_brotli_quick.cpp
++++ b/src/jsc/bindings/highway_brotli_quick.cpp
+@@ -592,7 +592,7 @@ struct Hashes {
+         HWY_INLINE Choice(uint32_t first)
+         {
+             for (size_t i = 0; i < std::size(indices); ++i) {
+-                indices[i] = HWY_ARCH_X86 ? hn::BitCast(DU8(), hn::Iota(DU32(), i * kLanes) * hn::Set(DU32(), 0x01010101) + hn::Set(DU32(), first))
++                indices[i] = !HWY_ARCH_ARM_A64 ? hn::BitCast(DU8(), hn::Iota(DU32(), i * kLanes) * hn::Set(DU32(), 0x01010101) + hn::Set(DU32(), first))
+                                           : hn::BitCast(DU8(), hn::Iota(DU16(), 0) * hn::Set(DU16(), 0x0101) + hn::Set(DU16(), first >> 16 * i));
+             }
+         }
+@@ -605,7 +605,7 @@ struct Hashes {
+     HWY_INLINE void Add(hn::Vec<DU8> bytes, const Choice& choice, uint32_t factors)
+     {
+         for (size_t i = 0; i < std::size(sums); ++i) {
+-#if HWY_ARCH_X86
++#if !HWY_ARCH_ARM_A64
+             sums[i] += Mix(bytes, choice.indices[i], factors);
+ #else
+             const int16x8_t two = vreinterpretq_s16_u8(hn::TableLookupBytes(bytes, choice.indices[i]).raw), factor = vdupq_n_s16(factors >> 16 * i);
+@@ -885,8 +885,15 @@ struct Walkers {
+ // How many bytes of the dictionary are left from `source` on. A huge number if it is not in there.
+ static HWY_INLINE size_t Left(ptrdiff_t dictionary_end, ptrdiff_t source) { return source < dictionary_end ? dictionary_end - source : INT32_MAX; }
+ 
++// clang's preserve_most is for x86_64 and AArch64.
++#if HWY_ARCH_X86_64 || HWY_ARCH_ARM_A64
++#define BUN_PRESERVE_MOST __attribute__((preserve_most))
++#else
++#define BUN_PRESERVE_MOST
++#endif
++
+ // For a long match, or none at all. Returns where it ends.
+-static HWY_NOINLINE __attribute__((preserve_most)) size_t GoFar(Walkers& all, size_t walker, size_t round, size_t at)
++static HWY_NOINLINE BUN_PRESERVE_MOST size_t GoFar(Walkers& all, size_t walker, size_t round, size_t at)
+ {
+     ParseScratch& scratch = all.scratch;
+     const size_t i = walker * kRounds + round;
+@@ -964,7 +971,7 @@ static HWY_NOINLINE void Walk(const uint8_t* chunk, size_t first, size_t length,
+     memcpy(rounds, all.rounds, sizeof rounds);
+ }
+ 
+-static HWY_NOINLINE __attribute__((preserve_most)) size_t GoFarInList(Walkers& all, size_t walker, size_t round, size_t k)
++static HWY_NOINLINE BUN_PRESERVE_MOST size_t GoFarInList(Walkers& all, size_t walker, size_t round, size_t k)
+ {
+     if (all.rounds[walker])
+         return k + 1;
+@@ -3550,7 +3557,9 @@ static HWY_NOINLINE void CountByContext(const uint8_t* lut, uint32_t* literals,
+     hn::Vec<DU8> rows[8];
+     for (size_t i = 0; i < 8; ++i)
+         rows[i] = hn::LoadDup128(d8, lut + 16 * i) | hn::LoadDup128(d8, lut + 256 + 16 * i);
+-#if HWY_ARCH_X86
++// The loop below looks the byte up in each row from its own down to the first, where the table lookup takes an index of 16 or more
++// modulo 16: pshufb does, and so does vec_perm of the PPC targets. (Where it gives zero, only the byte's own row answers.)
++#if HWY_ARCH_X86 || HWY_TARGET == HWY_PPC8 || HWY_TARGET == HWY_PPC9 || HWY_TARGET == HWY_PPC10
+     for (size_t i = 7; i; --i)
+         rows[i] ^= rows[i - 1];
+ #endif
+diff --git a/src/jsc/bindings/highway_checksums.cpp b/src/jsc/bindings/highway_checksums.cpp
+index cd9e4e16c0..89b0d3ffa6 100644
+--- a/src/jsc/bindings/highway_checksums.cpp
++++ b/src/jsc/bindings/highway_checksums.cpp
+@@ -18,7 +18,7 @@
+ #include <stdint.h>
+ #if HWY_ARCH_ARM_A64
+ #include <arm_acle.h>
+-#else
++#elif HWY_ARCH_X86
+ #include <cpuid.h>
+ #endif
+ 
+diff --git a/src/jsc/bindings/highway_deflate.cpp b/src/jsc/bindings/highway_deflate.cpp
+index ae941ee05a..b425976dd3 100644
+--- a/src/jsc/bindings/highway_deflate.cpp
++++ b/src/jsc/bindings/highway_deflate.cpp
+@@ -197,8 +197,11 @@ struct BitState {
+ #if HWY_ARCH_X86
+ // Or clang finds something that takes more instructions, or another order.
+ #define BUN_KEEP(vector) __asm__ volatile("" : "+x"((vector).raw))
+-#else
++#elif HWY_ARCH_ARM_A64
+ #define BUN_KEEP(vector) __asm__ volatile("" : "+w"((vector).raw))
++#else
++// Only a hint for the register allocator.
++#define BUN_KEEP(vector) ((void)(vector))
+ #endif
+ 
+ HWY_BEFORE_NAMESPACE();
+diff --git a/src/jsc/bindings/highway_inflate.cpp b/src/jsc/bindings/highway_inflate.cpp
+index 048231c2e5..9efcaacf3c 100644
+--- a/src/jsc/bindings/highway_inflate.cpp
++++ b/src/jsc/bindings/highway_inflate.cpp
+@@ -104,9 +104,10 @@ HWY_BEFORE_NAMESPACE();
+ namespace bun {
+ namespace HWY_NAMESPACE {
+ 
+-static bool InflateIsSupported() { return !HWY_ARCH_X86_64 || HWY_TARGET == HWY_AVX2; }
++// The kernels are written for AVX2 and NEON. Elsewhere the Rust decoder runs without them, as on x86_64 without AVX2.
++static bool InflateIsSupported() { return (HWY_ARCH_X86_64 && HWY_TARGET == HWY_AVX2) || HWY_ARCH_ARM_A64; }
+ 
+-#if HWY_ARCH_X86_64 && HWY_TARGET != HWY_AVX2
++#if (HWY_ARCH_X86_64 && HWY_TARGET != HWY_AVX2) || !(HWY_ARCH_X86_64 || HWY_ARCH_ARM_A64)
+ 
+ static bool InflatePrecode(uint64_t, uint8_t*) { return false; }
+ static uint32_t InflateBuild(const InflateLitlens*, const InflateDistances*, uint32_t, uint32_t, uint32_t*, uint32_t*) { return 0; }
+@@ -142,8 +143,11 @@ static HWY_INLINE void Pin(V& v)
+ {
+ #if HWY_ARCH_X86_64
+     asm volatile("" : "+x"(v.raw));
+-#else
++#elif HWY_ARCH_ARM_A64
+     asm volatile("" : "+w"(v.raw));
++#else
++    // Only a hint for the register allocator.
++    (void)v;
+ #endif
+ }
+ 
+diff --git a/src/jsc/bindings/highway_zstd_stages.cpp b/src/jsc/bindings/highway_zstd_stages.cpp
+index 1f7804ed97..85c1fe821d 100644
+--- a/src/jsc/bindings/highway_zstd_stages.cpp
++++ b/src/jsc/bindings/highway_zstd_stages.cpp
+@@ -291,8 +291,11 @@ template<class T, size_t N> static HWY_INLINE Lanes<T, N> Mask(auto holds)
+     for (auto& part : parts) {
+ #if HWY_ARCH_ARM_A64
+         asm("" : "+w"(part));
+-#else
++#elif HWY_ARCH_X86
+         asm("" : "+x"(part));
++#else
++        // Only a hint for the register allocator.
++        (void)part;
+ #endif
+     }
+     return As<Lanes<T, N>>(parts);
+@@ -377,7 +380,7 @@ static HWY_INLINE U16x16 LookUp(std::array<uint8_t, 16> table, U16x16 indices)
+     return Natively<U16x16>(twice, As<U8x32>(indices), [](auto a, auto b) HWY_ATTR { return hn::TableLookupBytesOr0(a, b); });
+ }
+ 
+-#if HWY_ARCH_X86
++#if !HWY_ARCH_ARM_A64
+ // The sums of the products of neighbours.
+ static HWY_INLINE I32x8 Dot(I16x16 a, I16x16 b)
+ {
 diff --git a/src/jsc/bindings/v8/V8FunctionCallbackInfo.cpp b/src/jsc/bindings/v8/V8FunctionCallbackInfo.cpp
-index 59228019f..20c7ff5b8 100644
+index 59228019f9..20c7ff5b84 100644
 --- a/src/jsc/bindings/v8/V8FunctionCallbackInfo.cpp
 +++ b/src/jsc/bindings/v8/V8FunctionCallbackInfo.cpp
 @@ -24,7 +24,7 @@ CHECK_FRAME_INDEX(kFirstJSArgumentIndex)
@@ -138,7 +331,7 @@ index 59228019f..20c7ff5b8 100644
  
  static_assert(v8::FunctionCallbackInfo<v8::Value>::kFrameTypeApiCallExit
 diff --git a/src/jsc/bindings/v8/V8FunctionCallbackInfo.h b/src/jsc/bindings/v8/V8FunctionCallbackInfo.h
-index 951d6f7b4..992ddee9c 100644
+index 951d6f7b47..992ddee9ce 100644
 --- a/src/jsc/bindings/v8/V8FunctionCallbackInfo.h
 +++ b/src/jsc/bindings/v8/V8FunctionCallbackInfo.h
 @@ -24,6 +24,13 @@ public:
@@ -183,7 +376,7 @@ index 951d6f7b4..992ddee9c 100644
  
      // v8::internal::Internals::kFrameTypeApi{Call,Construct}Exit. Stored
 diff --git a/src/jsc/bindings/v8/V8PropertyCallbackInfo.cpp b/src/jsc/bindings/v8/V8PropertyCallbackInfo.cpp
-index 27bfae3cf..804b8f1c3 100644
+index 27bfae3cf5..804b8f1c39 100644
 --- a/src/jsc/bindings/v8/V8PropertyCallbackInfo.cpp
 +++ b/src/jsc/bindings/v8/V8PropertyCallbackInfo.cpp
 @@ -20,7 +20,7 @@ CHECK_PROPERTY_FRAME_INDEX(kShouldThrowOnErrorIndex)
@@ -196,7 +389,7 @@ index 27bfae3cf..804b8f1c3 100644
  
  static_assert(v8::PropertyCallbackInfo<v8::Value>::kFrameTypeApiNamedAccessorExit
 diff --git a/src/jsc/bindings/v8/V8PropertyCallbackInfo.h b/src/jsc/bindings/v8/V8PropertyCallbackInfo.h
-index fd57b6d17..275fb035d 100644
+index fd57b6d173..275fb035df 100644
 --- a/src/jsc/bindings/v8/V8PropertyCallbackInfo.h
 +++ b/src/jsc/bindings/v8/V8PropertyCallbackInfo.h
 @@ -22,6 +22,13 @@ public:
@@ -244,10 +437,10 @@ index fd57b6d17..275fb035d 100644
  
      // v8::internal::Internals::kFrameTypeApiNamedAccessorExit. Stored Smi-encoded
 diff --git a/src/jsc/bindings/workaround-missing-symbols.cpp b/src/jsc/bindings/workaround-missing-symbols.cpp
-index 0ee12bafd..81ad533e3 100644
+index a27a2f1f6e..108fceebe9 100644
 --- a/src/jsc/bindings/workaround-missing-symbols.cpp
 +++ b/src/jsc/bindings/workaround-missing-symbols.cpp
-@@ -87,7 +87,7 @@ std::atomic<int> wtfStringCopyCount;
+@@ -55,7 +55,7 @@ std::atomic<int> wtfStringCopyCount;
  #ifndef _STAT_VER
  #if defined(__aarch64__)
  #define _STAT_VER 0
@@ -256,7 +449,7 @@ index 0ee12bafd..81ad533e3 100644
  #define _STAT_VER 1
  #else
  #define _STAT_VER 3
-@@ -97,7 +97,8 @@ std::atomic<int> wtfStringCopyCount;
+@@ -65,7 +65,8 @@ std::atomic<int> wtfStringCopyCount;
  #if defined(__x86_64__)
  #define BUN_GLIBC_BASE "GLIBC_2.2.5"
  #define BUN_GLIBC_2_4 "GLIBC_2.4"
@@ -266,7 +459,7 @@ index 0ee12bafd..81ad533e3 100644
  #define BUN_GLIBC_BASE "GLIBC_2.17"
  #define BUN_GLIBC_2_4 "GLIBC_2.17"
  #endif
-@@ -114,7 +115,7 @@ BUN_SYMVER(logf, BUN_GLIBC_BASE);
+@@ -82,7 +83,7 @@ BUN_SYMVER(logf, BUN_GLIBC_BASE);
  BUN_SYMVER(pow, BUN_GLIBC_BASE);
  BUN_SYMVER(powf, BUN_GLIBC_BASE);
  
