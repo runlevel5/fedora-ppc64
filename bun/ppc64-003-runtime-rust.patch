@@ -1,0 +1,321 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 19 Dec 2026 12:20:57 +1100
+Subject: [PATCH] runtime: support powerpc64le in the Rust code
+
+- `Architecture::Ppc64`, with the names `ppc64`, `ppc64le` and
+  `powerpc64le`; npm's `cpu: ppc64` matches the host.
+- raw_syscall6() goes through syscall(3): `sc` reports failure in cr0.SO
+  with a positive errno, and inline assembly for PowerPC is not stable.
+- The resolver's debugger trap raises SIGTRAP where there is no
+  instruction for it.
+- CPU features for crash reports (AltiVec, VSX, ISA 2.07, 3.0, 3.1), and
+  a platform letter for the trace string.
+- The TinyCC externs are stubs, as on Android and FreeBSD.
+- The Windows TEB/PEB readers, which every target type-checks, have a
+  fallback arm.
+
+The frame-pointer walk of bun's own crash handler still uses the generic
+fallback on this architecture, so its native backtraces are short.
+---
+ src/bun_core/Global.rs              |  2 ++
+ src/bun_core/debug.rs               |  2 ++
+ src/bun_core/env.rs                 |  9 +++++++++
+ src/crash_handler/CPUFeatures.rs    | 26 +++++++++++++++++++++++++-
+ src/crash_handler/lib.rs            |  7 +++++++
+ src/install_types/resolver_hooks.rs |  2 ++
+ src/options_types/compile_target.rs |  1 +
+ src/platform/linux.rs               | 15 ++++++++++++++-
+ src/resolver/resolver.rs            |  5 +++++
+ src/runtime/cli/upgrade_command.rs  |  2 ++
+ src/runtime/server/server_body.rs   |  1 +
+ src/tcc_sys/tcc.rs                  |  7 ++++---
+ src/windows_sys/externs.rs          |  4 ++++
+ 13 files changed, 78 insertions(+), 5 deletions(-)
+
+diff --git a/src/bun_core/Global.rs b/src/bun_core/Global.rs
+index 7954b6b8d..fd90d95b9 100644
+--- a/src/bun_core/Global.rs
++++ b/src/bun_core/Global.rs
+@@ -570,6 +570,8 @@ pub const arch_name: &str = if cfg!(target_arch = "x86_64") {
+     "x86"
+ } else if cfg!(target_arch = "aarch64") {
+     "arm64"
++} else if cfg!(target_arch = "powerpc64") {
++    "ppc64"
+ } else {
+     "unknown"
+ };
+diff --git a/src/bun_core/debug.rs b/src/bun_core/debug.rs
+index 336b0911f..b9dd170fa 100644
+--- a/src/bun_core/debug.rs
++++ b/src/bun_core/debug.rs
+@@ -274,6 +274,8 @@ impl StackIterator {
+     }
+ }
+ 
++// Only read where frame_address() has a real frame pointer to offer (x86_64, aarch64).
++#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
+ pub(crate) const PC_OFFSET: usize = StackIterator::PC_OFFSET;
+ 
+ /// Capture the current thread's call stack.
+diff --git a/src/bun_core/env.rs b/src/bun_core/env.rs
+index 9f4c52ef8..a70b4a6ef 100644
+--- a/src/bun_core/env.rs
++++ b/src/bun_core/env.rs
+@@ -43,6 +43,7 @@ const IS_FREEBSD: bool = cfg!(target_os = "freebsd");
+ pub const IS_KQUEUE: bool = IS_MAC || IS_FREEBSD;
+ const IS_AARCH64: bool = cfg!(target_arch = "aarch64");
+ const IS_X64: bool = cfg!(target_arch = "x86_64");
++const IS_PPC64LE: bool = cfg!(all(target_arch = "powerpc64", target_endian = "little"));
+ pub const IS_MUSL: bool = cfg!(target_env = "musl");
+ pub const IS_ANDROID: bool = cfg!(target_os = "android");
+ pub const ALLOW_ASSERT: bool = IS_DEBUG || IS_TEST || build_options::RELEASE_SAFE;
+@@ -176,6 +177,8 @@ pub enum Architecture {
+     X64,
+     Arm64,
+     Wasm,
++    /// powerpc64le (ELFv2). Node calls it "ppc64".
++    Ppc64,
+ }
+ 
+ impl Architecture {
+@@ -185,6 +188,7 @@ impl Architecture {
+             Self::X64 => "x64",
+             Self::Arm64 => "aarch64",
+             Self::Wasm => "wasm",
++            Self::Ppc64 => "ppc64le",
+         }
+     }
+ }
+@@ -197,6 +201,9 @@ crate::comptime_string_map! {
+         b"aarch64" => Architecture::Arm64,
+         b"arm64" => Architecture::Arm64,
+         b"wasm" => Architecture::Wasm,
++        b"ppc64" => Architecture::Ppc64,
++        b"ppc64le" => Architecture::Ppc64,
++        b"powerpc64le" => Architecture::Ppc64,
+     };
+ }
+ 
+@@ -206,6 +213,8 @@ pub const ARCH: Architecture = if IS_WASM {
+     Architecture::X64
+ } else if IS_AARCH64 {
+     Architecture::Arm64
++} else if IS_PPC64LE {
++    Architecture::Ppc64
+ } else {
+     panic!("Please add your architecture to the Architecture enum")
+ };
+diff --git a/src/crash_handler/CPUFeatures.rs b/src/crash_handler/CPUFeatures.rs
+index 5736ea904..81d7f93c3 100644
+--- a/src/crash_handler/CPUFeatures.rs
++++ b/src/crash_handler/CPUFeatures.rs
+@@ -44,7 +44,22 @@ bitflags::bitflags! {
+     }
+ }
+ 
+-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++#[cfg(target_arch = "powerpc64")]
++bitflags::bitflags! {
++    #[repr(transparent)]
++    #[derive(Copy, Clone)]
++    pub struct Flags: u8 {
++        const NONE    = 1 << 0;
++        const ALTIVEC = 1 << 1;
++        const VSX     = 1 << 2;
++        const ARCH207 = 1 << 3;
++        const ARCH300 = 1 << 4;
++        const ARCH31  = 1 << 5;
++        // bits 6..=7 = padding
++    }
++}
++
++#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "powerpc64")))]
+ compile_error!("CPUFeatures: unsupported target architecture");
+ 
+ // Per-arch const table of flag names, skipping "none" and padding bits.
+@@ -67,6 +82,15 @@ const NAMED_FLAGS: &[(&str, Flags)] = &[
+     ("sve", Flags::SVE),
+ ];
+ 
++#[cfg(target_arch = "powerpc64")]
++const NAMED_FLAGS: &[(&str, Flags)] = &[
++    ("altivec", Flags::ALTIVEC),
++    ("vsx", Flags::VSX),
++    ("arch_2_07", Flags::ARCH207),
++    ("arch_3_00", Flags::ARCH300),
++    ("arch_3_1", Flags::ARCH31),
++];
++
+ impl fmt::Display for CPUFeatures {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         let mut is_first = true;
+diff --git a/src/crash_handler/lib.rs b/src/crash_handler/lib.rs
+index b948ec7c3..67124afeb 100644
+--- a/src/crash_handler/lib.rs
++++ b/src/crash_handler/lib.rs
+@@ -1472,6 +1472,8 @@ mod draft {
+         } else {
+             "arm64"
+         }
++    } else if cfg!(target_arch = "powerpc64") {
++        "ppc64le"
+     } else {
+         "x64"
+     };
+@@ -2339,6 +2341,11 @@ mod draft {
+             {
+                 b'L'
+             }
++            // Not a platform bun.report decodes: the letter only keeps the trace string well-formed.
++            #[cfg(all(target_os = "linux", target_arch = "powerpc64"))]
++            {
++                b'p'
++            }
+             #[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+             {
+                 b'u'
+diff --git a/src/install_types/resolver_hooks.rs b/src/install_types/resolver_hooks.rs
+index 390a52060..25415ed4f 100644
+--- a/src/install_types/resolver_hooks.rs
++++ b/src/install_types/resolver_hooks.rs
+@@ -943,6 +943,8 @@ impl Architecture {
+     pub const CURRENT: Self = Self(Self::ARM64);
+     #[cfg(target_arch = "x86_64")]
+     pub const CURRENT: Self = Self(Self::X64);
++    #[cfg(target_arch = "powerpc64")]
++    pub const CURRENT: Self = Self(Self::PPC64);
+ 
+     #[inline]
+     pub fn is_match(self, target: Self) -> bool {
+diff --git a/src/options_types/compile_target.rs b/src/options_types/compile_target.rs
+index 2742e9d5e..e6b7f2ef7 100644
+--- a/src/options_types/compile_target.rs
++++ b/src/options_types/compile_target.rs
+@@ -438,6 +438,7 @@ impl CompileTarget {
+         let arch: &'static [u8] = match self.arch {
+             Architecture::X64 => b"\"x64\"",
+             Architecture::Arm64 => b"\"arm64\"",
++            Architecture::Ppc64 => b"\"ppc64\"",
+             Architecture::Wasm => b"\"wasm\"",
+         };
+         const VERSION: &[u8] =
+diff --git a/src/platform/linux.rs b/src/platform/linux.rs
+index 7fc5c01e4..1cb68047c 100644
+--- a/src/platform/linux.rs
++++ b/src/platform/linux.rs
+@@ -71,7 +71,20 @@ unsafe fn raw_syscall6(
+         }
+         return ret;
+     }
+-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++    #[cfg(target_arch = "powerpc64")]
++    {
++        // Through libc's syscall(3): `sc` reports failure in cr0.SO with a
++        // positive errno in r3, which is not this function's convention, and
++        // inline assembly for PowerPC is not stable. Callers get `-errno`.
++        // SAFETY: the caller's obligations are those of the syscall itself.
++        let ret = unsafe { libc::syscall(nr as libc::c_long, a1, a2, a3, a4, a5, a6) };
++        if ret == -1 {
++            // SAFETY: __errno_location() is this thread's errno.
++            return -(unsafe { *libc::__errno_location() } as isize);
++        }
++        return ret as isize;
++    }
++    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "powerpc64")))]
+     compile_error!("raw_syscall6: unsupported architecture");
+ }
+ 
+diff --git a/src/resolver/resolver.rs b/src/resolver/resolver.rs
+index 5e63425e6..7accbdbac 100644
+--- a/src/resolver/resolver.rs
++++ b/src/resolver/resolver.rs
+@@ -1123,6 +1123,11 @@ impl<'a> Resolver<'a> {
+             unsafe {
+                 core::arch::asm!("brk #0xf000")
+             };
++            #[cfg(all(unix, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
++            // SAFETY: raising SIGTRAP in this thread has no preconditions.
++            unsafe {
++                libc::raise(libc::SIGTRAP)
++            };
+         }
+ 
+         let original_order = self.extension_order;
+diff --git a/src/runtime/cli/upgrade_command.rs b/src/runtime/cli/upgrade_command.rs
+index 0ab50a055..071b1c22d 100644
+--- a/src/runtime/cli/upgrade_command.rs
++++ b/src/runtime/cli/upgrade_command.rs
+@@ -100,6 +100,8 @@ impl Version {
+ 
+     pub(crate) const ARCH_LABEL: &'static str = if cfg!(target_arch = "aarch64") {
+         "aarch64"
++    } else if cfg!(target_arch = "powerpc64") {
++        "ppc64le"
+     } else {
+         "x64"
+     };
+diff --git a/src/runtime/server/server_body.rs b/src/runtime/server/server_body.rs
+index 81a6905cd..13435fd70 100644
+--- a/src/runtime/server/server_body.rs
++++ b/src/runtime/server/server_body.rs
+@@ -515,6 +515,7 @@ pub(crate) mod BunInfo {
+         match arch {
+             Architecture::X64 => b"x64",
+             Architecture::Arm64 => b"arm",
++            Architecture::Ppc64 => b"ppc64",
+             Architecture::Wasm => b"wasm",
+         }
+     }
+diff --git a/src/tcc_sys/tcc.rs b/src/tcc_sys/tcc.rs
+index c43759d13..c05e10c59 100644
+--- a/src/tcc_sys/tcc.rs
++++ b/src/tcc_sys/tcc.rs
+@@ -12,7 +12,8 @@ pub type TCCErrorFunc = Option<unsafe extern "C" fn(opaque: *mut c_void, msg: *c
+ pub type ErrorFunc<Ctx> = unsafe extern "C" fn(ctx: *mut Ctx, msg: *const c_char);
+ 
+ // `libtcc.a` is only built where `cfg.tinycc` is true (`scripts/build/config.ts`):
+-// not Android, not FreeBSD (the vendored fork doesn't support those targets).
++// not Android, not FreeBSD (the vendored fork doesn't support those targets), not
++// powerpc64 (TinyCC has no PowerPC backend).
+ // On those platforms these `extern "C"` decls would be undefined at link:
+ // `bun_runtime::ffi::ffi_body::{Source::add,
+ // CompileC::compile}` are reachable from `extern "C"` JS bindings and the
+@@ -30,12 +31,12 @@ macro_rules! tcc_externs {
+         mod raw {
+             use super::*;
+ 
+-            #[cfg(not(any(target_os = "android", target_os = "freebsd")))]
++            #[cfg(not(any(target_os = "android", target_os = "freebsd", target_arch = "powerpc64")))]
+             unsafe extern "C" {
+                 $($(#[$attr])* pub(super) fn $name($($arg: $ty),*) $(-> $ret)?;)*
+             }
+             $(
+-                #[cfg(any(target_os = "android", target_os = "freebsd"))]
++                #[cfg(any(target_os = "android", target_os = "freebsd", target_arch = "powerpc64"))]
+                 #[allow(unused_variables, clippy::missing_safety_doc)]
+                 pub(super) unsafe extern "C" fn $name($($arg: $ty),*) $(-> $ret)? {
+                     unreachable!(concat!(
+diff --git a/src/windows_sys/externs.rs b/src/windows_sys/externs.rs
+index 990071300..fb3ccb675 100644
+--- a/src/windows_sys/externs.rs
++++ b/src/windows_sys/externs.rs
+@@ -1694,6 +1694,8 @@ pub fn teb() -> *mut TEB {
+         core::arch::asm!("mov {}, x18", out(reg) p, options(nostack, pure, readonly));
+         p
+     }
++    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++    unreachable!("Windows runs on x64 and ARM64")
+ }
+ 
+ /// Reads the PEB pointer — `gs:[0x60]` (x64) / `TEB+0x60` (ARM64).
+@@ -1722,6 +1724,8 @@ pub fn peb() -> *const PEB {
+             .cast::<core::ffi::c_void>()
+             .cast::<*const PEB>()
+     }
++    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++    unreachable!("Windows runs on x64 and ARM64")
+ }
+ 
+ // ── Console ctrl-handler dwCtrlType values (`wincon.h`) ───────────────────
