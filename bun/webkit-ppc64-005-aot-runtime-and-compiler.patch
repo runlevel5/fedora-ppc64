@@ -58,8 +58,8 @@ on the image back end refuses with AOT_NOT_YET_ON_PPC64().
  .../aot/tests/AOTRuntimeOperationTests.cpp    |   2 +-
  .../JavaScriptCore/assembler/LinkBuffer.cpp   |   4 +
  Source/JavaScriptCore/assembler/LinkBuffer.h  |   2 +-
- .../assembler/MacroAssemblerPPC64.h           | 268 +++++++++++++++++-
- 48 files changed, 452 insertions(+), 50 deletions(-)
+ .../assembler/MacroAssemblerPPC64.h           | 284 +++++++++++++++++-
+ 48 files changed, 468 insertions(+), 50 deletions(-)
 
 diff --git a/Source/JavaScriptCore/aot/builtins/AOTBufferBuiltinEmitterAtomics.cpp b/Source/JavaScriptCore/aot/builtins/AOTBufferBuiltinEmitterAtomics.cpp
 index 1d241d012a..0cb6ecc051 100644
@@ -1095,50 +1095,65 @@ index e35aedb82d..de02af97ac 100644
  #endif
  
 diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
-index e980fa7524..939914a4e3 100644
+index e980fa7524..8b5f143535 100644
 --- a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
 +++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
-@@ -5513,7 +5513,130 @@ public:
+@@ -5513,7 +5513,146 @@ public:
          return CodePtr<resultTag>(PPC64Assembler::readCallTarget(call.dataLocation()));
      }
  
 +    // Shifted-operand forms that ARM64 has in one instruction. dataTempRegister holds the shifted operand,
 +    // so n, m and d may be the same register.
++    // Where a helper computes its second operand before it reads the first: the destination, unless that is
++    // the first operand, and then a temporary that is not the first operand either.
++    static RegisterID scratchForSecondOperand(RegisterID first, RegisterID dest)
++    {
++        if (dest != first)
++            return dest;
++        return first == dataTempRegister ? memoryTempRegister : dataTempRegister;
++    }
++
 +    void addLeftShift64(RegisterID n, RegisterID m, TrustedImm32 amount, RegisterID d)
 +    {
-+        lshift64(m, amount, dataTempRegister);
-+        add64(n, dataTempRegister, d);
++        RegisterID shifted = scratchForSecondOperand(n, d);
++        lshift64(m, amount, shifted);
++        add64(n, shifted, d);
 +    }
 +
 +    void xorLeftShift64(RegisterID n, RegisterID m, TrustedImm32 amount, RegisterID d)
 +    {
-+        lshift64(m, amount, dataTempRegister);
-+        xor64(n, dataTempRegister, d);
++        RegisterID shifted = scratchForSecondOperand(n, d);
++        lshift64(m, amount, shifted);
++        xor64(n, shifted, d);
 +    }
 +
 +    void subLeftShift64(RegisterID n, RegisterID m, TrustedImm32 amount, RegisterID d)
 +    {
-+        lshift64(m, amount, dataTempRegister);
-+        sub64(n, dataTempRegister, d);
++        RegisterID shifted = scratchForSecondOperand(n, d);
++        lshift64(m, amount, shifted);
++        sub64(n, shifted, d);
 +    }
 +
 +    void addLeftShift32(RegisterID n, RegisterID m, TrustedImm32 amount, RegisterID d)
 +    {
-+        lshift32(m, amount, dataTempRegister);
-+        add32(n, dataTempRegister, d);
++        RegisterID shifted = scratchForSecondOperand(n, d);
++        lshift32(m, amount, shifted);
++        add32(n, shifted, d);
 +    }
 +
 +    void xorLeftShift32(RegisterID n, RegisterID m, TrustedImm32 amount, RegisterID d)
 +    {
-+        lshift32(m, amount, dataTempRegister);
-+        xor32(n, dataTempRegister, d);
++        RegisterID shifted = scratchForSecondOperand(n, d);
++        lshift32(m, amount, shifted);
++        xor32(n, shifted, d);
 +    }
 +
 +    // dest = src + the low 32 bits of srcExtend, zero-extended.
 +    void addZeroExtend64(RegisterID src, RegisterID srcExtend, RegisterID dest)
 +    {
-+        zeroExtend32ToWord(srcExtend, dataTempRegister);
-+        add64(src, dataTempRegister, dest);
++        RegisterID extended = scratchForSecondOperand(src, dest);
++        zeroExtend32ToWord(srcExtend, extended);
++        add64(src, extended, dest);
 +    }
 +
 +    Jump branchOr32(ResultCondition cond, RegisterID src, RegisterID dest)
@@ -1204,6 +1219,7 @@ index e980fa7524..939914a4e3 100644
 +    {
 +        if (reg1 == reg2)
 +            return;
++        ASSERT(reg1 != fpTempRegister && reg2 != fpTempRegister);
 +        moveDouble(reg1, fpTempRegister);
 +        moveDouble(reg2, reg1);
 +        moveDouble(fpTempRegister, reg2);
@@ -1229,7 +1245,7 @@ index e980fa7524..939914a4e3 100644
      // Numbers and words of an ahead-of-time compiled image, known once the image is linked.
  
      // lis dest, 0; ori dest, dest, 0: a 32-bit number, zero-extended once ori fills the low half.
-@@ -5523,18 +5646,157 @@ public:
+@@ -5523,18 +5662,157 @@ public:
      {
          RELEASE_ASSERT(dest != PPC64Registers::r0 && dest != stackPointerRegister);
          Label start = label();

@@ -32,10 +32,10 @@ fallback on this architecture, so its native backtraces are short.
  src/platform/linux.rs               | 15 ++++++++++++++-
  src/runtime/cli/upgrade_command.rs  |  2 ++
  src/runtime/server/server_body.rs   |  1 +
- src/sys/linux_syscall.rs            |  9 +++++----
+ src/sys/linux_syscall.rs            | 15 ++++++++++-----
  src/tcc_sys/tcc.rs                  |  7 ++++---
  src/windows_sys/externs.rs          |  4 ++++
- 19 files changed, 140 insertions(+), 46 deletions(-)
+ 19 files changed, 145 insertions(+), 47 deletions(-)
 
 diff --git a/src/bun_core/Global.rs b/src/bun_core/Global.rs
 index d4da7b5fe4..f39a2d30d8 100644
@@ -649,7 +649,7 @@ index da73e547e7..eaa95734b6 100644
          }
      }
 diff --git a/src/sys/linux_syscall.rs b/src/sys/linux_syscall.rs
-index f0efd5b3a1..e26152d61c 100644
+index f0efd5b3a1..0c932ab21d 100644
 --- a/src/sys/linux_syscall.rs
 +++ b/src/sys/linux_syscall.rs
 @@ -46,7 +46,7 @@ fn errno() -> i32 {
@@ -696,6 +696,19 @@ index f0efd5b3a1..e26152d61c 100644
          }
  );
  
+@@ -379,7 +380,11 @@ pub(crate) fn faccessat(dir: Fd, path: &ZStr, mode: i32) -> Result<(), i32> {
+     retry(|| unsafe {
+         raw_or_libc!(
+             syscall_at(libc::SYS_faccessat, dir, path, [mode as u32 as usize, 0]),
+-            libc::faccessat(dir.native(), c_path(path), mode, 0),
++            cfg_select! {
++                // No raw syscall here, and glibc underneath: the flag-less syscall through `syscall()`.
++                bun_no_asm => libc::syscall(libc::SYS_faccessat, dir.native(), c_path(path), mode),
++                _ => libc::faccessat(dir.native(), c_path(path), mode, 0),
++            },
+         )
+     })
+     .map(drop)
 diff --git a/src/tcc_sys/tcc.rs b/src/tcc_sys/tcc.rs
 index 496638f387..c1a6fa2a53 100644
 --- a/src/tcc_sys/tcc.rs
