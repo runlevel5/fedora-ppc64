@@ -1,4 +1,4 @@
-From 22876c84043fd79c8905a7682b1811c6aeeebcaa Mon Sep 17 00:00:00 2001
+From e768aacff3f6b1b959e60e911350aa60373f4c39 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Sat, 31 Oct 2026 07:57:13 +1100
 Subject: [PATCH 26/30] Split SWGL shuffles of wide vectors into 16-byte halves

@@ -1,4 +1,4 @@
-From 4ed4619babba1ab1a51bd7165138328b379fbd5b Mon Sep 17 00:00:00 2001
+From 96b8a10879e5a42224308f7987dc7f9a5a8ccd4b Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Sat, 17 Oct 2026 09:40:45 +1100
 Subject: [PATCH 15/30] Add a VSX backend for PowerPC to jxl_simd

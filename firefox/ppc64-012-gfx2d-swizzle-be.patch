@@ -1,4 +1,4 @@
-From 80ea6f3be682ea4fc3730e8666d43f7f8c59f030 Mon Sep 17 00:00:00 2001
+From 7a80be4ea29fd83cba3e36cf66623071c4e6bdc1 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Sat, 31 Oct 2026 01:56:35 +1100
 Subject: [PATCH 20/30] Make the xsimd swizzle templates work on big-endian

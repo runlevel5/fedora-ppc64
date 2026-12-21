@@ -195,7 +195,7 @@ ExcludeArch: i686
 
 Summary:        Mozilla Firefox Web browser
 Name:           firefox
-Version:        162.0
+Version:        162.0.1
 # The ppc64le build targets POWER9 and newer; the suffix keeps it apart from
 # Fedora's POWER8 baseline build.
 %ifarch ppc64le
@@ -208,7 +208,7 @@ URL:            https://www.mozilla.org/firefox/
 License:        LicenseRef-Callaway-MPLv1.1 OR GPL-2.0-or-later OR LicenseRef-Callaway-LGPLv2+
 Source0:        https://archive.mozilla.org/pub/firefox/releases/%{version}%{?pre_version}/source/firefox-%{version}%{?pre_version}.source.tar.xz
 %if %{with langpacks}
-Source1:        https://src.fedoraproject.org/repo/pkgs/rpms/firefox/firefox-langpacks-162.0-20261204.tar.xz/sha512/2f413199ff98ef68299d1c4260f738965dce9107e397517735bdb8979cf4582f75df1704bc03995e4ce3121dcba96c39615b39d7d43429940ccdf38ce4eaf60c/firefox-langpacks-%{version}%{?pre_version}-20261204.tar.xz
+Source1:        https://src.fedoraproject.org/repo/pkgs/rpms/firefox/firefox-langpacks-162.0-20261204.tar.xz/sha512/2f413199ff98ef68299d1c4260f738965dce9107e397517735bdb8979cf4582f75df1704bc03995e4ce3121dcba96c39615b39d7d43429940ccdf38ce4eaf60c/firefox-langpacks-162.0-20261204.tar.xz
 %endif
 Source2:        https://src.fedoraproject.org/repo/pkgs/rpms/firefox/cbindgen-vendor.tar.xz/sha512/e97889b3ee36332f922c19200ecfb46c708db086f0a762d3c5580fafdf90d808da923dbdba64809c018932fac88564531387b245f3542d41c7930251ba505b94/cbindgen-vendor.tar.xz
 Source3:        https://src.fedoraproject.org/repo/pkgs/rpms/firefox/dump_syms-vendor.tar.xz/sha512/e57a59d8e46c742cdd671dd23f3c51361e226b8b8a39e19f0718859e129b640b638a1177ac470f5ad23058f37920f5bc439eff978d8baad8c167add8be44ba3e/dump_syms-vendor.tar.xz
@@ -281,7 +281,7 @@ Patch603:        firefox-gcc-always-inline.patch
 Patch604:        0001-Bug-2085342-Hash-the-little-endian-ICU-data-in-icu_d.patch
 Patch605:        pgo-simple-programs-2.patch
 
-# PPC64LE JIT backend and VSX ports, https://github.com/runlevel5/firefox-ppc64 162.0
+# PPC64LE JIT backend and VSX ports, https://github.com/runlevel5/firefox-ppc64 162.0.1
 Patch700:        ppc64-001-build-ppc-baseline-probe.patch
 Patch701:        ppc64-002-skia-vsx-le.patch
 Patch702:        ppc64-003-libwebp-vsx-le.patch
@@ -1315,6 +1315,11 @@ fi
 #---------------------------------------------------------------------
 
 %changelog
+* Mon Dec 21 2026 Trung Lê <8@tle.id.au> - 162.0.1-1.power9
+- Update to Firefox 162.0.1 with the ppc64le series of the firefox-ppc64
+  162.0.1 release (unchanged from 162.0 apart from the commit and index lines)
+- Keep the 162.0 langpacks, which accept any 162.x
+
 * Tue Dec 08 2026 Trung Lê <8@tle.id.au> - 162.0-1.power9
 - Update to Firefox 162.0 with the ppc64le series of the firefox-ppc64 162.0
   release (ppc64-001..021); the wasm2c clang fix stays as ppc64-022
