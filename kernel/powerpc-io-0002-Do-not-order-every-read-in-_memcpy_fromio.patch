@@ -1,0 +1,75 @@
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Tue, 22 Dec 2026 01:15:01 +1100
+Subject: [PATCH 2/2] powerpc/io: Do not order every read in _memcpy_fromio()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+_memcpy_fromio() executes an eieio after every access, which orders each
+read against the next one. _memcpy_toio() and _memset_io() have never
+done that for their writes, and the generic implementation in
+lib/iomem_copy.c has no barriers at all. The function copies a block of
+device memory; nothing depends on the order in which the words of that
+block are read. It is not used for reading a FIFO at a single address,
+which is what _insb() and friends are for, and those keep their eieio.
+
+The mb() before and after the block stays, so the copy as a whole is
+still ordered against the accesses around it.
+
+How much the barrier costs depends on when the copy runs. Reading the
+first 32 MiB of BAR 0 of a Radeon RX 6600 with memcpy_fromio() on a
+POWER9 (Blackbird):
+
+                                 during amdgpu probe   desktop running
+  before this series                   12.22 s             58 s
+  word accesses only                    6.11 s               -
+  this patch only                      12.01 s             10.2 s
+  both                                  6.01 s              5.1 s
+
+The probe column is the call in psp_v11_0_memory_training(), measured
+with the function graph tracer. The other column is a test module that
+maps the BAR and calls memcpy_fromio() once the system is up; the result
+is the same for ioremap() and ioremap_wc(). There, a read followed by
+eieio takes 7 to 15 microseconds depending on the kernel build, against
+1.2 without. I do not know why the barrier is that much more expensive
+at that point than during probe. It is not ASPM: switching L0s and L1
+off on the link does not change it.
+
+This was proposed before, without measurements:
+https://lore.kernel.org/linuxppc-dev/20250128135711.1625747-1-julian@outer-limits.org/
+
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+ arch/powerpc/kernel/io.c | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/arch/powerpc/kernel/io.c b/arch/powerpc/kernel/io.c
+index 03b194e6421f..ca20eb605302 100644
+--- a/arch/powerpc/kernel/io.c
++++ b/arch/powerpc/kernel/io.c
+@@ -169,7 +169,6 @@ void _memcpy_fromio(void *dest, const volatile void __iomem *src,
+ 	mb();
+ 	while (n && !IO_CHECK_ALIGN(vsrc, IO_WORD)) {
+ 		*((u8 *)dest) = *((volatile u8 *)vsrc);
+-		eieio();
+ 		vsrc++;
+ 		dest++;
+ 		n--;
+@@ -177,14 +176,12 @@ void _memcpy_fromio(void *dest, const volatile void __iomem *src,
+ 	while (n >= IO_WORD) {
+ 		put_unaligned(*((volatile unsigned long *)vsrc),
+ 			      (unsigned long *)dest);
+-		eieio();
+ 		vsrc += IO_WORD;
+ 		dest += IO_WORD;
+ 		n -= IO_WORD;
+ 	}
+ 	while(n) {
+ 		*((u8 *)dest) = *((volatile u8 *)vsrc);
+-		eieio();
+ 		vsrc++;
+ 		dest++;
+ 		n--;
+-- 
+2.56.1
+
