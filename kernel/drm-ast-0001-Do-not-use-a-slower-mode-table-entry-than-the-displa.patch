@@ -1,0 +1,54 @@
+From: Trung Lê <8@tle.id.au>
+Date: Sun, 20 Dec 2026 02:38:14 +1100
+Subject: [PATCH 1/2] drm/ast: Do not use a slower mode-table entry than the display mode
+Message-ID: <20261219153815.78015-2-8@tle.id.au>
+
+The CRTC is programmed from the VBIOS mode tables. For a display mode,
+ast_vbios_find_mode() returns the entry of the mode's resolution with
+the highest refresh rate that does not exceed the mode's refresh rate.
+A mode with a refresh rate above all entries, or in between two of
+them, is therefore accepted and then displayed with the timings of a
+slower entry.
+
+A monitor's 1920x1080 mode at 120 Hz passes mode_valid and is displayed
+at 60 Hz, while userspace assumes 120 Hz. In the same way, 640x480 at
+67 Hz from the established timings is displayed at 60 Hz. On a 4K
+monitor, the 120 Hz mode even comes first in the connector's mode list.
+
+Only return an entry with the mode's refresh rate. Allow for a
+difference of 1 Hz, as some entries are 1 Hz below the refresh rate
+that DRM calculates for the same mode. That's the 72 Hz entry for
+640x480 at 73 Hz and the 84 Hz entries for modes at 85 Hz. Modes
+without such an entry now fail the CRTC's mode_valid and no longer
+show up in the connector's mode list.
+
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+ drivers/gpu/drm/ast/ast_vbios.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/gpu/drm/ast/ast_vbios.c b/drivers/gpu/drm/ast/ast_vbios.c
+index 0953e6dd3..36c53b3d7 100644
+--- a/drivers/gpu/drm/ast/ast_vbios.c
++++ b/drivers/gpu/drm/ast/ast_vbios.c
+@@ -237,5 +237,16 @@ const struct ast_vbios_enhtable *ast_vbios_find_mode(const struct ast_device *as
+ 			best_vmode = vmode;
+ 	}
+ 
++	/*
++	 * The CRTC gets programmed with the timings of the table entry. Don't
++	 * return an entry that is slower than the display mode. The mode would
++	 * be displayed at a lower refresh rate than the one that userspace
++	 * selected. Entries can be 1 Hz below the refresh rate that DRM
++	 * calculates for the same mode, such as 72 Hz for 73 Hz or 84 Hz for
++	 * 85 Hz.
++	 */
++	if (best_vmode && refresh_rate > best_vmode->refresh_rate + 1)
++		return NULL;
++
+ 	return best_vmode;
+ }
+-- 
+2.56.1
+
+
