@@ -166,13 +166,13 @@ Summary: The Linux kernel
 %define specrpmversion 7.4.0
 %define specversion 7.4.0
 %define patchversion 7.4
-%define pkgrelease 300
+%define pkgrelease 301
 %define kversion 7
 %define tarfile_release 7.4
 # This is needed to do merge window version magic
 %define patchlevel 4
 # The Release tag, including the configurable %%{?dist} tag
-%define specrelease 300%{?buildid}%{?dist}
+%define specrelease 301%{?buildid}%{?dist}
 # This defines the kabi tarball version
 %define kabiversion 7.4.0
 
@@ -1144,6 +1144,11 @@ Patch1: patch-%{patchversion}-redhat.patch
 Patch100: drm-ast-0001-Do-not-use-a-slower-mode-table-entry-than-the-displa.patch
 Patch101: drm-ast-0002-Read-EDID-and-hotplug-state-from-IT66121-HDMI-transm.patch
 
+# powerpc/io: faster memcpy_fromio()/memcpy_toio()/memset_io(); shortens the
+# amdgpu probe on POWER9 by about 6 s. Not posted upstream yet.
+Patch110: powerpc-io-0001-Use-machine-word-accesses-in-the-I-O-bloc.patch
+Patch111: powerpc-io-0002-Do-not-order-every-read-in-_memcpy_fromio.patch
+
 # empty final patch to facilitate testing of kernel patches
 Patch999999: linux-kernel-test.patch
 
@@ -2001,6 +2006,9 @@ ApplyOptionalPatch patch-%{patchversion}-redhat.patch
 
 ApplyPatch drm-ast-0001-Do-not-use-a-slower-mode-table-entry-than-the-displa.patch
 ApplyPatch drm-ast-0002-Read-EDID-and-hotplug-state-from-IT66121-HDMI-transm.patch
+
+ApplyPatch powerpc-io-0001-Use-machine-word-accesses-in-the-I-O-bloc.patch
+ApplyPatch powerpc-io-0002-Do-not-order-every-read-in-_memcpy_fromio.patch
 
 ApplyOptionalPatch linux-kernel-test.patch
 
@@ -4585,6 +4593,10 @@ fi\
 #
 #
 %changelog
+* Tue Dec 22 2026 Trung Lê <8@tle.id.au> [7.4.0-301]
+- powerpc/io: Use machine word accesses in the I/O block operations (Trung Lê)
+- powerpc/io: Do not order every read in _memcpy_fromio() (Trung Lê)
+
 * Mon Dec 21 2026 Trung Lê <8@tle.id.au> [7.4.0-300]
 - Linux v7.4, with Fedora's packaging and patches of 7.4.0-0.rc7.93204efc930b.57
 - drm/ast: Do not use a slower mode-table entry than the display mode (Trung Lê)
