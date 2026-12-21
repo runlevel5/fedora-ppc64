@@ -1,4 +1,4 @@
-From dbffd62deb00bcf787e05f3fc5e459ecb76bc534 Mon Sep 17 00:00:00 2001
+From 96aec0bbd1aa29d2f38d3ac606ea16f329decacb Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Sat, 31 Oct 2026 02:38:57 +1100
 Subject: [PATCH 24/30] Add AltiVec and VSX arms to the hand-tuned SWGL helpers

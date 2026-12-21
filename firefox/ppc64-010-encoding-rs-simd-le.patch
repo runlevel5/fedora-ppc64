@@ -1,4 +1,4 @@
-From 179723b708b06097ac8550d5c9c4cd53e46d771b Mon Sep 17 00:00:00 2001
+From d3d437c44f70386e723fcd00fbfa30db353352a7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Sat, 31 Oct 2026 00:40:36 +1100
 Subject: [PATCH 18/30] Enable encoding_rs SIMD on little-endian PowerPC

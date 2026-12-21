@@ -1,4 +1,4 @@
-From 4e7fc08eac3805da68d9382ef88b4f4f458e61f3 Mon Sep 17 00:00:00 2001
+From aa757775b9f6376acdfa913aad21bb46e030cb48 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Tue, 3 Nov 2026 16:19:24 +1100
 Subject: [PATCH 29/30] Enable Widevine EME on Linux ppc64

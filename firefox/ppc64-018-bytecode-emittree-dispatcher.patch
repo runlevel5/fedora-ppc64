@@ -1,4 +1,4 @@
-From a52997e1f9a61a8f7ca119884bd0be87d4f699e5 Mon Sep 17 00:00:00 2001
+From ef1a17ef8afbecf10e385a1fd9833ed707d99bb5 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Sat, 31 Oct 2026 17:04:02 +1100
 Subject: [PATCH 27/30] Keep BytecodeEmitter::emitTree a thin dispatcher under
