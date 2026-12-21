@@ -69,7 +69,7 @@
 
 
 Name:		erlang
-Version:	29.2
+Version:	29.2.1
 Release:	1%{?dist}
 Summary:	General-purpose programming language and runtime environment
 
@@ -1794,6 +1794,10 @@ ERL_TOP=${ERL_TOP} make TARGET=${TARGET} release_tests
 
 
 %changelog
+* Tue Dec 22 2026 Trung Lê <8@tle.id.au> - 29.2.1-1
+- Update to 29.2.1
+- ppc64le: the PPC64 JIT is the OTP-29.2.1-PPC64 release
+
 * Thu Dec 10 2026 Trung Lê <8@tle.id.au> - 29.2-1
 - Update to 29.2
 - ppc64le: the PPC64 JIT is the OTP-29.2-PPC64 release, which has the
