@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Wed, 23 Dec 2026 09:40:00 +1100
+Subject: [PATCH] powerpc/swsusp: Copy the image back in real mode under radix
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+swsusp_arch_resume() copies the pages of the image to their places
+with the MMU on, using the linear mapping of the kernel that loaded
+the image. That mapping is not always complete. KFENCE keeps guard
+pages and freed objects unmapped, and the image has contents for those
+pages too. Each write to one faults:
+
+  BUG: KFENCE: invalid write in copy_page_loop+0x4/0x1c
+  BUG: KFENCE: out-of-bounds write in copy_page_loop+0x4/0x1c
+  BUG: KFENCE: use-after-free write in copy_page_loop+0x4/0x1c
+
+One resume of a 4 CPU QEMU pseries guest gave 274 of these under TCG
+and 260 under KVM. KFENCE handles each by reporting it and mapping the
+page, which means taking a stack trace, printing and allocating in the
+middle of the copy, in a kernel whose memory is partly its own and
+partly the image's. The page tables in use are themselves among the
+pages being overwritten.
+
+Under radix, switch to real mode for the copy loop and the cache flush
+after it: both MSR[IR] and MSR[DR] off, by way of rfid, and on again
+the same way. Every address used in between, and the code itself, is
+in the linear mapping, and real mode ignores the top bits of those, so
+between the two switches nothing depends on a page table.
+
+Turning translation back on does depend on one: it uses the page
+tables the image has just put in place, through the process table the
+loading kernel registered. That works because the kernel that loads
+the image is the kernel in the image, booted the same way, with its
+tables in the same places. The code assumed as much before this
+patch. The generic code checks that the two are the same version and
+build; nothing checks where things are.
+
+MSR[RI] has to be clear while SRR0 and SRR1 are loaded for each rfid.
+It is left clear from the first one until MSR is restored from the
+save area, further down. In between, the paca, the stacks and the
+kernel data that a machine check or system reset handler uses are being
+overwritten, and after the copy they are the image's while the
+registers are not yet. Such an interrupt cannot be handled safely, and
+with RI clear it is treated as unrecoverable instead of being returned
+from. Under hash nothing changes here: MSR is not touched and RI stays
+set, as before.
+
+SRR0 and SRR1 are not part of the image. After the resume they hold
+what the loading kernel left in them, which with this patch is what
+the rfid used. Call srr_regs_clobbered() so that the resumed kernel
+does not trust them.
+
+Hash is left as it is: a hash guest cannot reach all of its memory in
+real mode, and hash is not tested.
+
+With the whole series there were no KFENCE reports during the resume:
+see the cover letter for the runs. Taking the image still trips KFENCE
+about 300 times (invalid, out-of-bounds and use-after-free reads in
+copy_data_pages), because kernel_page_present() is a stub on powerpc.
+That is a separate problem, not addressed here.
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+ arch/powerpc/kernel/swsusp_64.c    |  7 ++++
+ arch/powerpc/kernel/swsusp_asm64.S | 62 ++++++++++++++++++++++++++++++
+ 2 files changed, 69 insertions(+)
+
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index c569e11b69f1..562ea7e51f55 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -13,11 +13,18 @@
+ #include <linux/nmi.h>
+ #include <asm/mmu.h>
+ #include <asm/tlbflush.h>
++#include <asm/interrupt.h>
+ 
+ void do_after_copyback(void);
+ 
+ void do_after_copyback(void)
+ {
++	/*
++	 * SRR0/1 are not part of the image: they hold what the kernel that
++	 * loaded it left there.
++	 */
++	srr_regs_clobbered();
++
+ #ifdef CONFIG_PPC_BOOK3S_64
+ 	/* Drop the translations of the kernel that loaded the image */
+ 	if (radix_enabled()) {
+diff --git a/arch/powerpc/kernel/swsusp_asm64.S b/arch/powerpc/kernel/swsusp_asm64.S
+index 68a7aaef2933..a9d7646799b5 100644
+--- a/arch/powerpc/kernel/swsusp_asm64.S
++++ b/arch/powerpc/kernel/swsusp_asm64.S
+@@ -12,6 +12,9 @@
+ #include <asm/thread_info.h>
+ #include <asm/ppc_asm.h>
+ #include <asm/asm-offsets.h>
++#ifdef CONFIG_PPC_BOOK3S_64
++#include <asm/exception-64s.h>
++#endif
+ #include <asm/feature-fixups.h>
+ #include <asm/firmware.h>
+ #include <asm/mmu.h>
+@@ -147,6 +150,44 @@ END_FTR_SECTION_IFSET(CPU_FTR_ALTIVEC)
+ 	cmpdi	r12,0
+ 	beq-	nothing_to_copy
+ 	li	r15,PAGE_SIZE>>3
++
++#ifdef CONFIG_PPC_BOOK3S_64
++	/*
++	 * Copy in real mode. The pages being written include the page tables
++	 * in use, and pages of the linear mapping may be unmapped on purpose
++	 * (KFENCE), so with translation on the loop can fault, in a kernel
++	 * whose memory is half old and half new. Every address used from
++	 * here until translation is switched back on is in the linear
++	 * mapping, and real mode ignores the top bits of those.
++	 *
++	 * Radix only: a hash guest cannot reach all of its memory in real
++	 * mode.
++	 *
++	 * MSR[RI] is cleared here and stays clear until MSR is restored
++	 * from the save area below. A machine check or system reset taken
++	 * in between would run on a paca, stacks and kernel data that are
++	 * being overwritten, or that are the image's already while the
++	 * registers are not, and must not be taken for recoverable.
++	 *
++	 * Under hash MSR is not touched here and RI stays set, as before.
++	 */
++BEGIN_MMU_FTR_SECTION
++	mfmsr	r9
++	li	r0,MSR_RI
++	andc	r7,r9,r0
++	mtmsrd	r7,1			/* SRR0/1 are about to be used */
++	li	r0,(MSR_IR | MSR_DR)
++	andc	r8,r7,r0
++	bcl	20,31,$+4
++10:	mflr	r10
++	addi	r10,r10,(11f - 10b)
++	mtspr	SPRN_SRR0,r10
++	mtspr	SPRN_SRR1,r8
++	RFI_TO_KERNEL
++	b	.
++11:
++END_MMU_FTR_SECTION_IFSET(MMU_FTR_TYPE_RADIX)
++#endif
+ copyloop:
+ 	ld	r13,pbe_address(r12)
+ 	ld	r14,pbe_orig_address(r12)
+@@ -180,6 +221,27 @@ nothing_to_copy:
+ 
+ 	sync
+ 
++	/*
++	 * Translation on, whether or not it was switched off above, and
++	 * MSR[RI] still clear. Until do_after_copyback() the TLB is still
++	 * that of the loading kernel.
++	 */
++BEGIN_MMU_FTR_SECTION
++	mfmsr	r9
++	li	r0,MSR_RI
++	andc	r7,r9,r0
++	mtmsrd	r7,1
++	ori	r7,r7,(MSR_IR | MSR_DR)
++	bcl	20,31,$+4
++12:	mflr	r10
++	addi	r10,r10,(13f - 12b)
++	mtspr	SPRN_SRR0,r10
++	mtspr	SPRN_SRR1,r7
++	RFI_TO_KERNEL
++	b	.
++13:
++END_MMU_FTR_SECTION_IFSET(MMU_FTR_TYPE_RADIX)
++
+ 	/* The old-format tlbie is for hash, and traps in a guest */
+ BEGIN_MMU_FTR_SECTION
+ BEGIN_FW_FTR_SECTION_NESTED(96)

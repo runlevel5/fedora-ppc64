@@ -166,13 +166,13 @@ Summary: The Linux kernel
 %define specrpmversion 7.4.0
 %define specversion 7.4.0
 %define patchversion 7.4
-%define pkgrelease 301
+%define pkgrelease 302
 %define kversion 7
 %define tarfile_release 7.4
 # This is needed to do merge window version magic
 %define patchlevel 4
 # The Release tag, including the configurable %%{?dist} tag
-%define specrelease 301%{?buildid}%{?dist}
+%define specrelease 302%{?buildid}%{?dist}
 # This defines the kabi tarball version
 %define kabiversion 7.4.0
 
@@ -1143,11 +1143,40 @@ Patch1: patch-%{patchversion}-redhat.patch
 # https://lore.kernel.org/dri-devel/20261219153815.78015-1-8@tle.id.au/
 Patch100: drm-ast-0001-Do-not-use-a-slower-mode-table-entry-than-the-displa.patch
 Patch101: drm-ast-0002-Read-EDID-and-hotplug-state-from-IT66121-HDMI-transm.patch
+# drm/ast: the DVO and RAMDAC enable writes in POST have been no-ops since v6.18
+# https://lore.kernel.org/dri-devel/20261222133045.18532-1-8@tle.id.au/
+Patch102: drm-ast-0003-Fix-the-DVO-and-RAMDAC-enable-writes-in-POST.patch
 
 # powerpc/io: faster memcpy_fromio()/memcpy_toio()/memset_io(); shortens the
-# amdgpu probe on POWER9 by about 6 s. Not posted upstream yet.
+# amdgpu probe on POWER9 by about 6 s.
+# 0001 is v2 as posted:
+# https://lore.kernel.org/linuxppc-dev/20261222222905.35380-1-8@tle.id.au/
+# 0002 is carried here only; upstream it waits on the discussion of whether
+# the eieio after each read is needed for ordering.
 Patch110: powerpc-io-0001-Use-machine-word-accesses-in-the-I-O-bloc.patch
 Patch111: powerpc-io-0002-Do-not-order-every-read-in-_memcpy_fromio.patch
+
+# powerpc/swsusp: resume from hibernation in a radix pseries guest.
+# Fedora's ppc64le configuration does not enable CONFIG_HIBERNATION, so these
+# change very little in the packaged kernel.
+# 0001 https://lore.kernel.org/linuxppc-dev/20261218063301.42146-1-8@tle.id.au/
+# 0002 https://lore.kernel.org/linuxppc-dev/20261219015821.56939-1-8@tle.id.au/
+# 0003-0008 https://lore.kernel.org/linuxppc-dev/20261222230445.35663-1-8@tle.id.au/
+Patch120: powerpc-swsusp-0001-Load-restore_pblist-through-the-right-register.patch
+Patch121: powerpc-swsusp-0002-Unregister-the-DTL-before-the-VPA-on-CPU-offline.patch
+Patch122: powerpc-swsusp-0003-Don-t-run-hash-MMU-flushes-on-resume-under-radix.patch
+Patch123: powerpc-swsusp-0004-Restore-PID-on-resume-under-radix.patch
+Patch124: powerpc-swsusp-0005-Touch-the-hard-lockup-watchdog-on-resume.patch
+Patch125: powerpc-swsusp-0006-Copy-the-image-back-in-real-mode-under-radix.patch
+Patch126: powerpc-swsusp-0007-Unregister-the-boot-CPU-s-DTL-across-hibernation.patch
+Patch127: powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
+
+# PowerNV hibernation, work in progress. Kept here as a backup and NOT applied:
+# it works in QEMU powernv9 but not reliably on a real machine. Goes on top of
+# the powerpc/swsusp patches above.
+Patch130: powernv-hibernation-wip-0001-port-to-powerpc-next-and-the-swsusp-series.patch
+Patch131: powernv-hibernation-wip-0002-return-CPUs-to-firmware-the-way-kexec-does.patch
+Patch132: powernv-hibernation-wip-0003-fixes-from-the-second-review.patch
 
 # empty final patch to facilitate testing of kernel patches
 Patch999999: linux-kernel-test.patch
@@ -2006,9 +2035,21 @@ ApplyOptionalPatch patch-%{patchversion}-redhat.patch
 
 ApplyPatch drm-ast-0001-Do-not-use-a-slower-mode-table-entry-than-the-displa.patch
 ApplyPatch drm-ast-0002-Read-EDID-and-hotplug-state-from-IT66121-HDMI-transm.patch
+ApplyPatch drm-ast-0003-Fix-the-DVO-and-RAMDAC-enable-writes-in-POST.patch
 
 ApplyPatch powerpc-io-0001-Use-machine-word-accesses-in-the-I-O-bloc.patch
 ApplyPatch powerpc-io-0002-Do-not-order-every-read-in-_memcpy_fromio.patch
+
+ApplyPatch powerpc-swsusp-0001-Load-restore_pblist-through-the-right-register.patch
+ApplyPatch powerpc-swsusp-0002-Unregister-the-DTL-before-the-VPA-on-CPU-offline.patch
+ApplyPatch powerpc-swsusp-0003-Don-t-run-hash-MMU-flushes-on-resume-under-radix.patch
+ApplyPatch powerpc-swsusp-0004-Restore-PID-on-resume-under-radix.patch
+ApplyPatch powerpc-swsusp-0005-Touch-the-hard-lockup-watchdog-on-resume.patch
+ApplyPatch powerpc-swsusp-0006-Copy-the-image-back-in-real-mode-under-radix.patch
+ApplyPatch powerpc-swsusp-0007-Unregister-the-boot-CPU-s-DTL-across-hibernation.patch
+ApplyPatch powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
+
+# The powernv-hibernation-wip patches are deliberately not applied.
 
 ApplyOptionalPatch linux-kernel-test.patch
 
@@ -4593,6 +4634,20 @@ fi\
 #
 #
 %changelog
+* Wed Dec 23 2026 Trung Lê <8@tle.id.au> [7.4.0-302]
+- drm/ast: Fix the DVO and RAMDAC enable writes in POST (Trung Lê)
+- powerpc/io: Use machine word accesses in the I/O block operations, v2 (Trung Lê)
+- powerpc/io: Do not order every read in _memcpy_fromio(), rebased (Trung Lê)
+- powerpc/swsusp: Load restore_pblist through the right register (Trung Lê)
+- powerpc/pseries: Unregister the DTL before the VPA on CPU offline (Trung Lê)
+- powerpc/swsusp: Don't run hash MMU flushes on resume under radix (Trung Lê)
+- powerpc/swsusp: Restore PID on resume under radix (Trung Lê)
+- powerpc/swsusp: Touch the hard lockup watchdog on resume (Trung Lê)
+- powerpc/swsusp: Copy the image back in real mode under radix (Trung Lê)
+- powerpc/pseries: Unregister the boot CPU's DTL across hibernation (Trung Lê)
+- powerpc/swsusp: Don't restore the timebase in an LPAR (Trung Lê)
+- PowerNV hibernation work in progress added as patch files, not applied (Trung Lê)
+
 * Tue Dec 22 2026 Trung Lê <8@tle.id.au> [7.4.0-301]
 - powerpc/io: Use machine word accesses in the I/O block operations (Trung Lê)
 - powerpc/io: Do not order every read in _memcpy_fromio() (Trung Lê)
