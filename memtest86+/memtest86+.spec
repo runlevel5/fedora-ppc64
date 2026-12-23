@@ -21,7 +21,7 @@ Memtest86+.
 
 Name:          memtest86+
 Version:       9.20
-Release:       1%{?dist}
+Release:       2%{?dist}
 Summary:       Stand-alone memory tester for x86-64 computers
 License:       GPL-2.0-only
 URL:           https://www.memtest.org/
@@ -107,6 +107,13 @@ exit 0
 
 
 %changelog
+* Wed Dec 23 2026 Trung Le <8@tle.id.au> - 9.20-2
+- Update the ppc64le support to commit 7bbe585
+- Ask the firmware to reboot only once: leaving with Esc could end in a
+  system checkstop on a machine with a BMC
+- Read the fault address only from instructions known to access memory
+- Close a reset PCI-PCI bridge's prefetchable window
+
 * Tue Dec 22 2026 Trung Le <8@tle.id.au> - 9.20-1
 - Add ppc64le support for OpenPOWER (OPAL) machines, from runlevel5/memtest86plus
 - Add upstream's fixes since 9.20
