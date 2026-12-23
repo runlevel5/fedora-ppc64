@@ -1171,6 +1171,11 @@ Patch125: powerpc-swsusp-0006-Copy-the-image-back-in-real-mode-under-radix.patch
 Patch126: powerpc-swsusp-0007-Unregister-the-boot-CPU-s-DTL-across-hibernation.patch
 Patch127: powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
 
+# driver core: devices are not resumed if the deferred probe timeout expires
+# during a system sleep transition
+# https://lore.kernel.org/driver-core/20261223082558.39991-1-8@tle.id.au/
+Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-blocked.patch
+
 # PowerNV hibernation, work in progress. Kept here as a backup and NOT applied:
 # it works in QEMU powernv9 but not reliably on a real machine. Goes on top of
 # the powerpc/swsusp patches above.
@@ -2048,6 +2053,8 @@ ApplyPatch powerpc-swsusp-0005-Touch-the-hard-lockup-watchdog-on-resume.patch
 ApplyPatch powerpc-swsusp-0006-Copy-the-image-back-in-real-mode-under-radix.patch
 ApplyPatch powerpc-swsusp-0007-Unregister-the-boot-CPU-s-DTL-across-hibernation.patch
 ApplyPatch powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
+
+ApplyPatch driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-blocked.patch
 
 # The powernv-hibernation-wip patches are deliberately not applied.
 
@@ -4646,6 +4653,7 @@ fi\
 - powerpc/swsusp: Copy the image back in real mode under radix (Trung Lê)
 - powerpc/pseries: Unregister the boot CPU's DTL across hibernation (Trung Lê)
 - powerpc/swsusp: Don't restore the timebase in an LPAR (Trung Lê)
+- driver core: Don't reorder deferred devices while probing is blocked (Trung Lê)
 - PowerNV hibernation work in progress added as patch files, not applied (Trung Lê)
 
 * Tue Dec 22 2026 Trung Lê <8@tle.id.au> [7.4.0-301]
