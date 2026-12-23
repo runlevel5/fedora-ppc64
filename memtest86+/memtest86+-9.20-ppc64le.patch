@@ -1,9 +1,9 @@
 Support for ppc64le: OpenPOWER machines with the OPAL (skiboot) firmware,
 loaded by Petitboot. This is the ppc64le-port branch of
-https://github.com/runlevel5/memtest86plus at commit 01324b4a142b, on top
+https://github.com/runlevel5/memtest86plus at commit 7bbe585929fa, on top
 of upstream commit 71560cd.
 
- 65 files changed, 6475 insertions(+), 31 deletions(-)
+ 65 files changed, 6603 insertions(+), 31 deletions(-)
 
 diff --git a/.github/workflows/Linux.yml b/.github/workflows/Linux.yml
 index bd30810..bfda3f3 100644
@@ -203,7 +203,7 @@ index 7ee841a..ed255af 100644
  
      uintptr_t cmd_line_addr = get_cmd_line_ptr(boot_params);
 diff --git a/app/display.c b/app/display.c
-index a8b0d25..5febefd 100644
+index a8b0d25..fd83b5e 100644
 --- a/app/display.c
 +++ b/app/display.c
 @@ -197,6 +197,8 @@ void display_init(void)
@@ -240,49 +240,60 @@ index a8b0d25..5febefd 100644
  
              for (int i = 0; i < MAX_SPD_SLOT; i++) {
  
-@@ -601,6 +609,14 @@ static void handle_input(void)
+@@ -601,6 +609,17 @@ static void handle_input(void)
        case '\n':
          scroll_wait = false;
          break;
++#if defined(__powerpc64__)
 +      case 0x0c:
 +        // Ctrl-L from a serial console: redraw everything, as the terminal
-+        // may have been resized, cleared, or attached part way through.
++        // may have been resized, cleared, or attached part way through. This
++        // is only done where the serial console may be the only display.
 +        if (enable_tty) {
 +            tty_send_string(TTY_CLEAR_SCREEN TTY_DISABLE_CURSOR);
 +            tty_full_redraw();
 +        }
 +        break;
++#endif
        default:
          break;
      }
-@@ -635,6 +651,11 @@ void scroll(void)
+@@ -635,6 +654,14 @@ void scroll(void)
          if (test_is_primary_context_master(smp_my_cpu_num())) {
              if (scroll_lock) {
                  display_footer_message("<Enter> Single step     ");
++#if defined(__powerpc64__)
 +                // We may wait here before anything has been sent to the
-+                // serial console, so show what we are waiting for.
++                // serial console, which may be the only display, so show
++                // what we are waiting for.
 +                if (enable_tty) {
 +                    tty_full_redraw();
 +                }
++#endif
              }
              scroll_wait = true;
              do {
-@@ -913,9 +934,18 @@ void do_trace(int my_cpu, const char *fmt, ...)
+@@ -913,9 +940,23 @@ void do_trace(int my_cpu, const char *fmt, ...)
      // The trace writes the screen: lock order error_mutex, then ui_mutex.
      spin_lock(error_mutex);
      spin_lock(ui_mutex);
++#if defined(__powerpc64__)
 +    bool scrolled = (scroll_message_row == ROW_SCROLL_B);
++#endif
      scroll();
      printi(scroll_message_row, 0, my_cpu, 2, false, false);
      vprintf(scroll_message_row, 4, fmt, args);
++#if defined(__powerpc64__)
 +    if (enable_tty) {
-+        // Nothing else sends the trace to the serial console.
++        // Nothing else sends the trace to the serial console, which may be
++        // the only display here.
 +        if (scrolled) {
 +            tty_send_region(ROW_SCROLL_T, 0, ROW_FOOTER, SCREEN_WIDTH - 1);
 +        } else {
 +            tty_send_region(scroll_message_row, 0, scroll_message_row, SCREEN_WIDTH - 1);
 +        }
 +    }
++#endif
      spin_unlock(ui_mutex);
      spin_unlock(error_mutex);
      va_end(args);
@@ -330,7 +341,7 @@ index 7662518..da0e43e 100644
  /**
   * Adds a parity error to the error reports.
 diff --git a/app/main.c b/app/main.c
-index 769f84c..680f3ff 100644
+index 769f84c..bc7f1fc 100644
 --- a/app/main.c
 +++ b/app/main.c
 @@ -43,6 +43,10 @@
@@ -384,15 +395,18 @@ index 769f84c..680f3ff 100644
  #else
      ((void (*)(void))new_start_addr)();
  #endif
-@@ -344,6 +356,7 @@ static bool set_load_addr(uintptr_t *load_addr, size_t program_size, uintptr_t l
+@@ -344,6 +356,10 @@ static bool set_load_addr(uintptr_t *load_addr, size_t program_size, uintptr_t l
          uintptr_t try_start = pm_map[i].start << PAGE_SHIFT;
          uintptr_t try_limit = pm_map[i].end   << PAGE_SHIFT;
          if (try_start < lower_limit) try_start = lower_limit;
++#if LOAD_ADDR_ALIGN > PAGE_SIZE
++        // Both of these are multiples of the page size already.
 +        try_start = (try_start + (LOAD_ADDR_ALIGN - 1)) & ~(uintptr_t)(LOAD_ADDR_ALIGN - 1);
++#endif
          if (try_start >= upper_limit) break;
          // The whole image, stacks included, must stay below the limit: the other copy tests the memory above it.
          if (program_size > upper_limit - try_start) continue;
-@@ -491,6 +504,18 @@ static void global_init(void)
+@@ -491,6 +507,18 @@ static void global_init(void)
      if (paging_incomplete) {
          trace(0, "WARNING: page table pool exhausted, some address ranges are not mapped");
      }
@@ -413,10 +427,10 @@ index 769f84c..680f3ff 100644
          trace(0, "ACPI FADT found at %0*x", 2*sizeof(uintptr_t), acpi_config.fadt_addr);
 diff --git a/app/ppc64/interrupt.c b/app/ppc64/interrupt.c
 new file mode 100644
-index 0000000..c2345c7
+index 0000000..dc65039
 --- /dev/null
 +++ b/app/ppc64/interrupt.c
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,419 @@
 +// SPDX-License-Identifier: GPL-2.0
 +//
 +// The C part of the PowerPC (ppc64le) exception handler. The exception
@@ -602,27 +616,102 @@ index 0000000..c2345c7
 +    bool     update = false;
 +
 +    if (opcode == 31) {
-+        // The loads and stores with this opcode all add two registers to
-+        // make the address. This includes the vector ones.
++        // The loads and stores with this opcode that add two registers to
++        // make the address. Anything else with this opcode is refused: most
++        // of it isn't a memory access at all. The few loads and stores left
++        // out are the string ones and those that take a length, which
++        // compilers don't generate and which access a variable number of
++        // bytes.
 +        switch ((insn >> 1) & 0x3FF) {
-+          case 53:  // ldux
-+          case 55:  // lwzux
-+          case 119: // lbzux
-+          case 311: // lhzux
-+          case 373: // lwaux
-+          case 375: // lhaux
-+          case 567: // lfsux
-+          case 631: // lfdux
-+          case 181: // stdux
-+          case 183: // stwux
-+          case 247: // stbux
-+          case 439: // sthux
-+          case 695: // stfsux
-+          case 759: // stfdux
++          case 53:   // ldux
++          case 55:   // lwzux
++          case 119:  // lbzux
++          case 311:  // lhzux
++          case 373:  // lwaux
++          case 375:  // lhaux
++          case 567:  // lfsux
++          case 631:  // lfdux
++          case 181:  // stdux
++          case 183:  // stwux
++          case 247:  // stbux
++          case 439:  // sthux
++          case 695:  // stfsux
++          case 759:  // stfdux
 +            update = true;
 +            break;
-+          default:
++          case 21:   // ldx
++          case 23:   // lwzx
++          case 87:   // lbzx
++          case 279:  // lhzx
++          case 341:  // lwax
++          case 343:  // lhax
++          case 532:  // ldbrx
++          case 534:  // lwbrx
++          case 790:  // lhbrx
++          case 149:  // stdx
++          case 151:  // stwx
++          case 215:  // stbx
++          case 407:  // sthx
++          case 660:  // stdbrx
++          case 662:  // stwbrx
++          case 918:  // sthbrx
++          case 20:   // lwarx
++          case 52:   // lbarx
++          case 84:   // ldarx
++          case 116:  // lharx
++          case 276:  // lqarx
++          case 150:  // stwcx.
++          case 182:  // stqcx.
++          case 214:  // stdcx.
++          case 694:  // stbcx.
++          case 726:  // sthcx.
++          case 535:  // lfsx
++          case 599:  // lfdx
++          case 791:  // lfdpx
++          case 855:  // lfiwax
++          case 887:  // lfiwzx
++          case 663:  // stfsx
++          case 727:  // stfdx
++          case 919:  // stfdpx
++          case 983:  // stfiwx
++          case 7:    // lvebx
++          case 39:   // lvehx
++          case 71:   // lvewx
++          case 103:  // lvx
++          case 359:  // lvxl
++          case 135:  // stvebx
++          case 167:  // stvehx
++          case 199:  // stvewx
++          case 231:  // stvx
++          case 487:  // stvxl
++          case 12:   // lxsiwzx
++          case 76:   // lxsiwax
++          case 268:  // lxvx
++          case 332:  // lxvdsx
++          case 333:  // lxvpx
++          case 364:  // lxvwsx
++          case 524:  // lxsspx
++          case 588:  // lxsdx
++          case 780:  // lxvw4x
++          case 781:  // lxsibzx
++          case 812:  // lxvh8x
++          case 813:  // lxsihzx
++          case 844:  // lxvd2x
++          case 876:  // lxvb16x
++          case 140:  // stxsiwx
++          case 396:  // stxvx
++          case 461:  // stxvpx
++          case 652:  // stxsspx
++          case 716:  // stxsdx
++          case 908:  // stxvw4x
++          case 909:  // stxsibx
++          case 940:  // stxvh8x
++          case 941:  // stxsihx
++          case 972:  // stxvd2x
++          case 1004: // stxvb16x
 +            break;
++          default:
++            return false;
 +        }
 +        *addr = base + trap_regs->r[rb];
 +    } else if (opcode >= 32 && opcode <= 55) {
@@ -674,11 +763,17 @@ index 0000000..c2345c7
 +    if (!is_under_test(addr)) {
 +        return false;
 +    }
++    // This is the address of the first byte the instruction accesses. A
++    // vector load reads 16 bytes or more, and the error may be anywhere in
++    // them: the CPU doesn't say where.
 +    uecc_error(addr);
 +
-+    // Carry on after the instruction. An instruction that takes an exception
-+    // changes nothing, so if it also updates its base register, make that
-+    // update here. Without it, a loop that steps through memory with such
++    // Carry on after the instruction, which for a store means that nothing
++    // was stored. (Whether a store is ever reported like this, rather than
++    // later and not as a load or store, isn't known; the latter is not
++    // handled here and stops the program.) An instruction that takes an
++    // exception changes nothing, so if it also updates its base register,
++    // make that update here. Without it, a loop that steps through memory with such
 +    // instructions would use the same address on every remaining iteration.
 +    if (update_reg >= 0) {
 +        trap_regs->r[update_reg] = addr;
@@ -4780,10 +4875,10 @@ index 0000000..58bdb58
 +#endif // PPC64_MMU_H
 diff --git a/system/ppc64/opal.c b/system/ppc64/opal.c
 new file mode 100644
-index 0000000..1eaeeb1
+index 0000000..5156191
 --- /dev/null
 +++ b/system/ppc64/opal.c
-@@ -0,0 +1,328 @@
+@@ -0,0 +1,337 @@
 +// SPDX-License-Identifier: GPL-2.0
 +//
 +// Access to the OPAL firmware services on OpenPOWER machines. See opal.h.
@@ -5102,11 +5197,20 @@ index 0000000..1eaeeb1
 +{
 +    if (!opal_available()) return;
 +
-+    // The firmware may need to be polled before it acts on the request.
-+    for (int i = 0; i < 1000; i++) {
-+        int64_t status = opal_call(0, 0, 0, 0, 0, 0, 0, OPAL_CEC_REBOOT);
-+        if (status != OPAL_SUCCESS && status != OPAL_BUSY && status != OPAL_BUSY_EVENT) {
-+            return;
++    // Ask until the firmware accepts the request, and then only once: for
++    // every request it accepts, it queues another message to the service
++    // processor, and an OPAL that is asked again and again overflows that
++    // queue. After that, poll so that the firmware can get the message out,
++    // and wait for the service processor to restart us.
++    bool accepted = false;
++    for (int i = 0; i < 3000; i++) {
++        if (!accepted) {
++            int64_t status = opal_call(0, 0, 0, 0, 0, 0, 0, OPAL_CEC_REBOOT);
++            if (status == OPAL_SUCCESS) {
++                accepted = true;
++            } else if (status != OPAL_BUSY && status != OPAL_BUSY_EVENT) {
++                return;
++            }
 +        }
 +        opal_poll_events();
 +        usleep(10000);
@@ -5260,10 +5364,10 @@ index 0000000..67bcdb8
 +#endif // PPC64_OPAL_H
 diff --git a/system/ppc64/pci.c b/system/ppc64/pci.c
 new file mode 100644
-index 0000000..167c5e3
+index 0000000..8f3d1c3
 --- /dev/null
 +++ b/system/ppc64/pci.c
-@@ -0,0 +1,855 @@
+@@ -0,0 +1,875 @@
 +// SPDX-License-Identifier: GPL-2.0
 +//
 +// PowerPC (ppc64le) PCI access. See pci.h and pcidev.h.
@@ -5746,6 +5850,26 @@ index 0000000..167c5e3
 +        if (window_last != 0) {
 +            device_write(bridge, PCI_MEM_BASE_REG,  2, (window_start >> 16) & 0xfff0);
 +            device_write(bridge, PCI_MEM_LIMIT_REG, 2, (window_last  >> 16) & 0xfff0);
++        }
++        // A bridge that has been reset has its other window, the one for
++        // prefetchable memory, at address 0 too. Close it, for the reason
++        // given above. One that the firmware set up is left as it is.
++        uint32_t pref_base  = device_read(bridge, PCI_PREF_BASE_REG,  2);
++        uint32_t pref_limit = device_read(bridge, PCI_PREF_LIMIT_REG, 2);
++        uint64_t pref_start = (uint64_t)(pref_base  & 0xfff0) << 16;
++        uint64_t pref_last  = (uint64_t)(pref_limit & 0xfff0) << 16 | 0xfffff;
++        if ((pref_base & PCI_PREF_TYPE_MASK) == PCI_PREF_TYPE_64BIT) {
++            pref_start |= (uint64_t)device_read(bridge, PCI_PREF_BASE_HIGH_REG,  4) << 32;
++            pref_last  |= (uint64_t)device_read(bridge, PCI_PREF_LIMIT_HIGH_REG, 4) << 32;
++        }
++        if (pref_start <= pref_last && pref_start < host_bridge->mem32.pci_addr) {
++            // A base above the limit means no window.
++            device_write(bridge, PCI_PREF_BASE_REG,  2, 0xfff0);
++            device_write(bridge, PCI_PREF_LIMIT_REG, 2, 0x0000);
++            if ((pref_base & PCI_PREF_TYPE_MASK) == PCI_PREF_TYPE_64BIT) {
++                device_write(bridge, PCI_PREF_BASE_HIGH_REG,  4, 0);
++                device_write(bridge, PCI_PREF_LIMIT_HIGH_REG, 4, 0);
++            }
 +        }
 +        uint32_t command = device_read(bridge, PCI_COMMAND_REG, 2);
 +        device_write(bridge, PCI_COMMAND_REG, 2, command | PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
@@ -7046,7 +7170,7 @@ index 5e6574e..b226aa2 100644
  
  #endif // TSC_H
 diff --git a/system/usbhcd.c b/system/usbhcd.c
-index deaf679..d6238ce 100644
+index deaf679..62cb7ba 100644
 --- a/system/usbhcd.c
 +++ b/system/usbhcd.c
 @@ -7,6 +7,7 @@
@@ -7104,25 +7228,25 @@ index deaf679..d6238ce 100644
      if (!success) {
          hci->type = NOT_HCI;  // mark this controller as unusable
      }
-@@ -917,9 +944,11 @@ void print_usb_info(const char *fmt, ...)
+@@ -917,6 +944,9 @@ void print_usb_info(const char *fmt, ...)
          return;
      }
  
-+    bool scrolled = false;
++#if defined(__powerpc64__)
++    bool scrolled = (print_row == SCREEN_HEIGHT);
++#endif
      if (print_row == SCREEN_HEIGHT) {
          scroll_screen_region(0, 0, SCREEN_HEIGHT - 1, SCREEN_WIDTH - 1);
          print_row--;
-+        scrolled = true;
-     }
- 
-     va_list args;
-@@ -927,6 +956,16 @@ void print_usb_info(const char *fmt, ...)
+@@ -927,6 +957,19 @@ void print_usb_info(const char *fmt, ...)
      va_start(args, fmt);
      (void)vprintf(print_row++, print_col, fmt, args);
      va_end(args);
 +
++#if defined(__powerpc64__)
 +    // This is called before the display is first sent to the serial console,
-+    // and may be followed by a wait for a key.
++    // which may be the only display here, and may be followed by a wait for
++    // a key.
 +    if (enable_tty) {
 +        if (scrolled) {
 +            tty_full_redraw();
@@ -7130,6 +7254,7 @@ index deaf679..d6238ce 100644
 +            tty_send_region(print_row - 1, 0, print_row - 1, SCREEN_WIDTH - 1);
 +        }
 +    }
++#endif
  }
  
  bool reset_usb_hub_port(const usb_hcd_t *hcd, const usb_hub_t *hub, int port_num)
