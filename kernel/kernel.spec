@@ -1176,9 +1176,17 @@ Patch127: powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
 # https://lore.kernel.org/driver-core/20261223082558.39991-1-8@tle.id.au/
 Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-blocked.patch
 
-# PowerNV hibernation, work in progress. Kept here as a backup and NOT applied:
-# it works in QEMU powernv9 but not reliably on a real machine. Goes on top of
-# the powerpc/swsusp patches above.
+# PowerNV hibernation, work in progress. Kept here as a backup and NOT applied.
+# Goes on top of the powerpc/swsusp patches above. It works in QEMU powernv9.
+# On a Blackbird (2026-12-24, 32 threads, v7.4 with these patches and the
+# driver core fix) 15 in-place test_resume cycles and two hibernate, power off
+# and resume cycles passed, under these conditions:
+#  - amdgpu not loaded (the Radeon fails device thaw), text console only
+#  - usb-storage unloaded (a monitor's USB disk blocks the freeze)
+#  - kfence.sample_interval=0 (the snapshot reads KFENCE guard pages)
+#  - pcie_aspm.policy=performance: with ASPM on, the PHB of an add-in card
+#    carrying the NVMe root disk fenced in about one in twelve device freezes
+# One boot of this kernel through Petitboot failed silently and is unexplained.
 Patch130: powernv-hibernation-wip-0001-port-to-powerpc-next-and-the-swsusp-series.patch
 Patch131: powernv-hibernation-wip-0002-return-CPUs-to-firmware-the-way-kexec-does.patch
 Patch132: powernv-hibernation-wip-0003-fixes-from-the-second-review.patch
