@@ -1181,7 +1181,7 @@ Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-block
 # On a Blackbird (2026-12-24, 32 threads, v7.4 with these patches and the
 # driver core fix) 15 in-place test_resume cycles and two hibernate, power off
 # and resume cycles passed, under these conditions:
-#  - amdgpu not loaded (the Radeon fails device thaw), text console only
+#  - amdgpu not loaded, text console only (see the drm/amdgpu patches below)
 #  - usb-storage unloaded (a monitor's USB disk blocks the freeze)
 #  - kfence.sample_interval=0 (the snapshot reads KFENCE guard pages)
 #  - pcie_aspm.policy=performance: with ASPM on, the PHB of an add-in card
@@ -1190,6 +1190,16 @@ Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-block
 Patch130: powernv-hibernation-wip-0001-port-to-powerpc-next-and-the-swsusp-series.patch
 Patch131: powernv-hibernation-wip-0002-return-CPUs-to-firmware-the-way-kexec-does.patch
 Patch132: powernv-hibernation-wip-0003-fixes-from-the-second-review.patch
+
+# drm/amdgpu: reset the GPU at hibernation freeze on kernels without ACPI.
+# Kept here as a backup and NOT applied: it only matters together with the
+# PowerNV hibernation patches above. Without these two a Radeon RX 6600 XT
+# fails the driver's restore (SMU: No response) and drops off the bus. With
+# them, on the same Blackbird (2026-12-24), five devices-level dry runs and
+# one hibernate, power off and resume cycle passed with the display back.
+# Not posted to amd-gfx yet.
+Patch133: drm-amdgpu-0001-Skip-the-noirq-reset-when-the-device-was-not-suspended.patch
+Patch134: drm-amdgpu-0002-Make-the-freeze-time-reset-decision-independent-of-ACPI.patch
 
 # empty final patch to facilitate testing of kernel patches
 Patch999999: linux-kernel-test.patch
@@ -2064,7 +2074,7 @@ ApplyPatch powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
 
 ApplyPatch driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-blocked.patch
 
-# The powernv-hibernation-wip patches are deliberately not applied.
+# The powernv-hibernation-wip and drm-amdgpu patches are deliberately not applied.
 
 ApplyOptionalPatch linux-kernel-test.patch
 
@@ -4663,6 +4673,7 @@ fi\
 - powerpc/swsusp: Don't restore the timebase in an LPAR (Trung Lê)
 - driver core: Don't reorder deferred devices while probing is blocked (Trung Lê)
 - PowerNV hibernation work in progress added as patch files, not applied (Trung Lê)
+- drm/amdgpu hibernation reset fixes added as patch files, not applied (Trung Lê)
 
 * Tue Dec 22 2026 Trung Lê <8@tle.id.au> [7.4.0-301]
 - powerpc/io: Use machine word accesses in the I/O block operations (Trung Lê)

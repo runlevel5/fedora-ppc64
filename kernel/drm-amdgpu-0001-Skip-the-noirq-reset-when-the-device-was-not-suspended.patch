@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Thu, 24 Dec 2026 22:09:38 +1100
+Subject: [PATCH] drm/amdgpu: Skip the noirq reset when the device was not
+ suspended
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+amdgpu_pmops_suspend() returns without suspending the device when
+neither s0ix nor S3 is active, and amdgpu_pmops_resume() returns without
+resuming it in the same case. amdgpu_pmops_suspend_noirq() has no such
+check: it resets the device whenever amdgpu_acpi_should_gpu_reset()
+returns true.
+
+The two disagree for an APU without IMU when the suspend target is
+PM_SUSPEND_STANDBY:
+
+ - amdgpu_acpi_is_s3_active() is false, the target is not PM_SUSPEND_MEM
+ - amdgpu_acpi_is_s0ix_active() is false, the target is not
+   PM_SUSPEND_TO_IDLE
+ - amdgpu_acpi_should_gpu_reset() is true, the target is not
+   PM_SUSPEND_TO_IDLE
+
+so the device is reset while it is running and is not resumed afterwards.
+
+Return early from amdgpu_pmops_suspend_noirq() when the device was not
+suspended. In every other case where amdgpu_acpi_should_gpu_reset()
+returns true, amdgpu_pmops_suspend() has set in_s3, so nothing else
+changes.
+
+This was found by reading the code. It is compile tested only: I have no
+machine that can enter that state. The check is also needed before the
+reset decision can be used on kernels without CONFIG_ACPI, where neither
+flag is ever set.
+
+Fixes: 980d5baeb25c ("drm/amdgpu: allow more APUs to do mode2 reset when go to S4")
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+index 5bd34ee2717b..5e64119ac739 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+@@ -2723,6 +2723,13 @@ static int amdgpu_pmops_suspend_noirq(struct device *dev)
+ 	if (drm_dev->switch_power_state == DRM_SWITCH_POWER_OFF)
+ 		return 0;
+ 
++	/*
++	 * amdgpu_pmops_suspend() did not suspend the device in this case and
++	 * amdgpu_pmops_resume() will not resume it, so do not reset it either.
++	 */
++	if (!adev->in_s0ix && !adev->in_s3)
++		return 0;
++
+ 	if (amdgpu_acpi_should_gpu_reset(adev)) {
+ 		amdgpu_device_lock_reset_domain(adev->reset_domain);
+ 		r = amdgpu_asic_reset(adev);
+-- 
+2.56.1
+
