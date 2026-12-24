@@ -1184,8 +1184,10 @@ Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-block
 #  - amdgpu not loaded, text console only (see the drm/amdgpu patches below)
 #  - usb-storage unloaded (a monitor's USB disk blocks the freeze)
 #  - kfence.sample_interval=0 (the snapshot reads KFENCE guard pages)
-#  - pcie_aspm.policy=performance: with ASPM on, the PHB of an add-in card
-#    carrying the NVMe root disk fenced in about one in twelve device freezes
+#  - pcie_aspm.policy=performance: the PHB of an add-in card carrying the NVMe
+#    root disk fenced in about one in twelve device freezes with ASPM on, and
+#    still once in about seventy with it off. A fence during the freeze is not
+#    recovered: the root disk is removed and the machine panics.
 # One boot of this kernel through Petitboot failed silently and is unexplained.
 Patch130: powernv-hibernation-wip-0001-port-to-powerpc-next-and-the-swsusp-series.patch
 Patch131: powernv-hibernation-wip-0002-return-CPUs-to-firmware-the-way-kexec-does.patch
