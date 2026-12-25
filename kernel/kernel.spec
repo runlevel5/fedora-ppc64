@@ -1203,6 +1203,16 @@ Patch132: powernv-hibernation-wip-0003-fixes-from-the-second-review.patch
 Patch133: drm-amdgpu-0001-Skip-the-noirq-reset-when-the-device-was-not-suspended.patch
 Patch134: drm-amdgpu-0002-Make-the-freeze-time-reset-decision-independent-of-ACPI.patch
 
+# PM: hibernate: resume devices when the image cannot be saved. Since v6.17
+# amdgpu leaves the GPU suspended once the image has been created; if the
+# image write then fails (swap too small, for one) nothing resumes it and a
+# desktop session loses the card. Kept here as a backup and NOT applied.
+# Posted as an RFC to linux-pm on 2026-12-25:
+# Message-ID <20261225001229.42119-1-8@tle.id.au>
+# On the same Blackbird, with the patches above, a GNOME session on the
+# Radeon survived a forced write failure. Not tested on any ACPI machine.
+Patch135: pm-hibernate-0001-Resume-devices-when-the-image-cannot-be-saved.patch
+
 # empty final patch to facilitate testing of kernel patches
 Patch999999: linux-kernel-test.patch
 
@@ -2076,7 +2086,8 @@ ApplyPatch powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
 
 ApplyPatch driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-blocked.patch
 
-# The powernv-hibernation-wip and drm-amdgpu patches are deliberately not applied.
+# The powernv-hibernation-wip, drm-amdgpu and pm-hibernate patches are
+# deliberately not applied.
 
 ApplyOptionalPatch linux-kernel-test.patch
 
@@ -4676,6 +4687,7 @@ fi\
 - driver core: Don't reorder deferred devices while probing is blocked (Trung Lê)
 - PowerNV hibernation work in progress added as patch files, not applied (Trung Lê)
 - drm/amdgpu hibernation reset fixes added as patch files, not applied (Trung Lê)
+- PM: hibernate RFC for a failed image write added as a patch file, not applied (Trung Lê)
 
 * Tue Dec 22 2026 Trung Lê <8@tle.id.au> [7.4.0-301]
 - powerpc/io: Use machine word accesses in the I/O block operations (Trung Lê)
