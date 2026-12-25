@@ -1,0 +1,510 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Fri, 27 Nov 2026 10:23:52 +1100
+Subject: [PATCH] Fix TaskQueue data races on CPUs with weak memory ordering.
+
+The worker threads read their queue positions and task pointers without
+holding command_lock, and the done flag of a task was a plain store. That
+relies on stores becoming visible to other threads in program order, which
+x86 guarantees but POWER and ARM do not: a thread could see the advanced
+enqueueposition before the task pointer and execute NULL, or see a task as
+done before the results it wrote.
+
+The queue positions and the done flag are now Thread_Atomic and published
+with Thread_AtomicAdd, which is a full barrier (Thread_AtomicSet is not in
+all implementations). Tasks set the flag with the new TaskQueue_SetDone.
+
+TaskQueue_DistributeTasks also dequeued its own task after releasing
+command_lock, racing with threads that enqueue tasks and may reallocate
+queue_data, so that now happens while the lock is still held.
+
+The fields written by the distributor and those written by the thread are
+kept on separate cache lines.
+---
+ r_shadow.c  | 18 ++++++-------
+ taskqueue.c | 73 +++++++++++++++++++++++++++++++++--------------------
+ taskqueue.h |  8 ++++--
+ 3 files changed, 61 insertions(+), 38 deletions(-)
+
+diff --git a/r_shadow.c b/r_shadow.c
+index cd2761357..82940a32e 100644
+--- a/r_shadow.c
++++ b/r_shadow.c
+@@ -2170,7 +2170,7 @@ static void R_Shadow_BounceGrid_AssignPhotons_Task(taskqueue_task_t *t)
+ 		}
+ 	}
+ 
+-	t->done = 1;
++	TaskQueue_SetDone(t);
+ }
+ 
+ static void R_Shadow_BounceGrid_Slice(int zi)
+@@ -2341,14 +2341,14 @@ static void R_Shadow_BounceGrid_Slice(int zi)
+ static void R_Shadow_BounceGrid_Slice_Task(taskqueue_task_t *t)
+ {
+ 	R_Shadow_BounceGrid_Slice((int)t->i[0]);
+-	t->done = 1;
++	TaskQueue_SetDone(t);
+ }
+ 
+ static void R_Shadow_BounceGrid_EnqueueSlices_Task(taskqueue_task_t *t)
+ {
+ 	int i, slices;
+ 	// we need to wait for the texture clear to finish before we start adding light to it
+-	if (r_shadow_bouncegrid_state.cleartex_task.done == 0)
++	if (!TaskQueue_IsDone(&r_shadow_bouncegrid_state.cleartex_task))
+ 	{
+ 		TaskQueue_Yield(t);
+ 		return;
+@@ -2359,7 +2359,7 @@ static void R_Shadow_BounceGrid_EnqueueSlices_Task(taskqueue_task_t *t)
+ 	TaskQueue_Enqueue(slices, r_shadow_bouncegrid_state.slices_tasks);
+ 	TaskQueue_Setup(&r_shadow_bouncegrid_state.slices_done_task, NULL, TaskQueue_Task_CheckTasksDone, slices, 0, r_shadow_bouncegrid_state.slices_tasks, 0);
+ 	TaskQueue_Enqueue(1, &r_shadow_bouncegrid_state.slices_done_task);
+-	t->done = 1;
++	TaskQueue_SetDone(t);
+ }
+ 
+ static void R_Shadow_BounceGrid_BlurPixelsInDirection(const float *inpixels, float *outpixels, int off)
+@@ -2418,7 +2418,7 @@ static void R_Shadow_BounceGrid_BlurPixels_Task(taskqueue_task_t *t)
+ 		r_shadow_bouncegrid_state.highpixels_index ^= 1;
+ 		r_shadow_bouncegrid_state.highpixels = r_shadow_bouncegrid_state.blurpixels[r_shadow_bouncegrid_state.highpixels_index];
+ 	}
+-	t->done = 1;
++	TaskQueue_SetDone(t);
+ }
+ 
+ static void R_Shadow_BounceGrid_ConvertPixelsAndUpload(void)
+@@ -2598,7 +2598,7 @@ static void R_Shadow_BounceGrid_ConvertPixelsAndUpload(void)
+ static void R_Shadow_BounceGrid_ClearTex_Task(taskqueue_task_t *t)
+ {
+ 	memset(r_shadow_bouncegrid_state.highpixels, 0, r_shadow_bouncegrid_state.numpixels * sizeof(float[4]));
+-	t->done = 1;
++	TaskQueue_SetDone(t);
+ }
+ 
+ static void R_Shadow_BounceGrid_TracePhotons_Shot(r_shadow_bouncegrid_photon_t *p, int remainingbounces, vec3_t shotstart, vec3_t shotend, vec3_t shotcolor, float bounceminimumintensity2, float previousrefractiveindex)
+@@ -2734,7 +2734,7 @@ static void R_Shadow_BounceGrid_TracePhotons_ShotTask(taskqueue_task_t *t)
+ {
+ 	r_shadow_bouncegrid_photon_t *p = (r_shadow_bouncegrid_photon_t *)t->p[0];
+ 	R_Shadow_BounceGrid_TracePhotons_Shot(p, r_shadow_bouncegrid_state.settings.maxbounce, p->start, p->end, p->color, p->bounceminimumintensity2, p->startrefractiveindex);
+-	t->done = 1;
++	TaskQueue_SetDone(t);
+ }
+ 
+ static void R_Shadow_BounceGrid_EnqueuePhotons_Task(taskqueue_task_t *t)
+@@ -2753,9 +2753,9 @@ static void R_Shadow_BounceGrid_EnqueuePhotons_Task(taskqueue_task_t *t)
+ 		// when not threaded we still have to report task status
+ 		for (i = 0; i < r_shadow_bouncegrid_state.numphotons; i++)
+ 			r_shadow_bouncegrid_state.photons_tasks[i].func(r_shadow_bouncegrid_state.photons_tasks + i);
+-		r_shadow_bouncegrid_state.photons_done_task.done = 1;
++		TaskQueue_SetDone(&r_shadow_bouncegrid_state.photons_done_task);
+ 	}
+-	t->done = 1;
++	TaskQueue_SetDone(t);
+ }
+ 
+ void R_Shadow_UpdateBounceGridTexture(void)
+diff --git a/taskqueue.c b/taskqueue.c
+index 175a28af7..cc518f307 100644
+--- a/taskqueue.c
++++ b/taskqueue.c
+@@ -10,16 +10,26 @@ cvar_t taskqueue_tasksperthread = {CF_CLIENT | CF_SERVER | CF_ARCHIVE, "taskqueu
+ #define THREADTASKS 256 // thread can hold this many tasks in its own queue
+ #define THREADBATCH 64 // thread will run this many tasks before checking status again
+ #define THREADSLEEPCOUNT 1000 // thread will sleep for a little while if it checks this many times and has no work to do
++#define CACHELINESIZE 128 // largest cache line size of the supported platforms (POWER and Apple ARM64 use 128, most others 64)
+ 
+ typedef struct taskqueue_state_thread_s
+ {
+ 	void *handle;
+-	unsigned int quit;
+ 	unsigned int thread_index;
++
++	// these are written by the distributor (while holding command_lock)
++	unsigned int quit;
++	Thread_Atomic enqueueposition;
++
++	// keep the thread's own writes off the cache line the distributor writes to
++	unsigned char padding1[CACHELINESIZE];
++
++	// these are written by the thread
++	Thread_Atomic dequeueposition;
+ 	unsigned int tasks_completed;
+ 
+-	unsigned int enqueueposition;
+-	unsigned int dequeueposition;
++	unsigned char padding2[CACHELINESIZE];
++
+ 	taskqueue_task_t *queue[THREADTASKS];
+ }
+ taskqueue_state_thread_t;
+@@ -66,7 +76,7 @@ void TaskQueue_Shutdown(void)
+ static void TaskQueue_ExecuteTask(taskqueue_task_t *t)
+ {
+ 	// see if t is waiting on something
+-	if (t->preceding && t->preceding->done == 0)
++	if (t->preceding && !TaskQueue_IsDone(t->preceding))
+ 		TaskQueue_Yield(t);
+ 	else
+ 		t->func(t);
+@@ -77,16 +87,19 @@ static void TaskQueue_ExecuteTask(taskqueue_task_t *t)
+ static int TaskQueue_ThreadFunc(void *d)
+ {
+ 	taskqueue_state_thread_t *s = (taskqueue_state_thread_t *)d;
++	unsigned int dequeueposition = (unsigned int)Thread_AtomicGet(&s->dequeueposition);
+ 	unsigned int sleepcounter = 0;
+ 	for (;;)
+ 	{
+ 		qbool quit;
+-		while (s->dequeueposition != s->enqueueposition)
++		while (dequeueposition != (unsigned int)Thread_AtomicGet(&s->enqueueposition))
+ 		{
+-			taskqueue_task_t *t = s->queue[s->dequeueposition % THREADTASKS];
++			taskqueue_task_t *t = s->queue[dequeueposition % THREADTASKS];
+ 			TaskQueue_ExecuteTask(t);
+ 			// when we advance, also clear the pointer for good measure
+-			s->queue[s->dequeueposition++ % THREADTASKS] = NULL;
++			s->queue[dequeueposition++ % THREADTASKS] = NULL;
++			// Add rather than Set because we need a full barrier here (see TaskQueue_DistributeTasks)
++			Thread_AtomicAdd(&s->dequeueposition, 1);
+ 			sleepcounter = 0;
+ 		}
+ 		Thread_AtomicLock(&taskqueue_state.command_lock);
+@@ -138,19 +151,27 @@ void TaskQueue_Yield(taskqueue_task_t *t)
+ 
+ qbool TaskQueue_IsDone(taskqueue_task_t *t)
+ {
+-	return !!t->done;
++	return Thread_AtomicGet(&t->done) != 0;
++}
++
++void TaskQueue_SetDone(taskqueue_task_t *t)
++{
++	// Add rather than Set because we need a full barrier here: on weakly ordered CPUs (POWER, ARM)
++	// another thread must not see the done status before it can see the results the task wrote
++	Thread_AtomicAdd(&t->done, 1);
+ }
+ 
+ static void TaskQueue_DistributeTasks(void)
+ {
++	taskqueue_task_t *t;
+ 	Thread_AtomicLock(&taskqueue_state.command_lock);
+ 	if (taskqueue_state.numthreads > 0)
+ 	{
+ 		unsigned int attempts = taskqueue_state.numthreads;
+ 		while (attempts-- > 0 && taskqueue_state.queue_enqueueposition != taskqueue_state.queue_dequeueposition)
+ 		{
+-			taskqueue_task_t *t = taskqueue_state.queue_data[taskqueue_state.queue_dequeueposition];
+-			if (t->preceding && t->preceding->done == 0)
++			t = taskqueue_state.queue_data[taskqueue_state.queue_dequeueposition];
++			if (t->preceding && !TaskQueue_IsDone(t->preceding))
+ 			{
+ 				// task is waiting on something
+ 				// first dequeue it properly
+@@ -168,10 +189,14 @@ static void TaskQueue_DistributeTasks(void)
+ 			else
+ 			{
+ 				taskqueue_state_thread_t *s = &taskqueue_state.threads[taskqueue_state.enqueuethread];
+-				if (s->enqueueposition - s->dequeueposition < THREADTASKS)
++				unsigned int enqueueposition = (unsigned int)Thread_AtomicGet(&s->enqueueposition);
++				if (enqueueposition - (unsigned int)Thread_AtomicGet(&s->dequeueposition) < THREADTASKS)
+ 				{
+ 					// add the task to the thread's queue
+-					s->queue[(s->enqueueposition++) % THREADTASKS] = t;
++					// the thread reads its queue without holding command_lock, so the task pointer has to be visible to it before the new enqueueposition is,
++					// Add rather than Set because Set is not a full barrier in some implementations
++					s->queue[enqueueposition % THREADTASKS] = t;
++					Thread_AtomicAdd(&s->enqueueposition, 1);
+ 					// since we succeeded in assigning the task, advance the distributor queue
+ 					taskqueue_state.queue_data[taskqueue_state.queue_dequeueposition] = NULL;
+ 					taskqueue_state.queue_dequeueposition++;
+@@ -183,31 +208,25 @@ static void TaskQueue_DistributeTasks(void)
+ 			}
+ 		}
+ 	}
+-	Thread_AtomicUnlock(&taskqueue_state.command_lock);
+ 	// execute one pending task on the distributor queue, this matters if numthreads is 0
++	// (dequeue it while we still hold the lock, because threads can enqueue tasks which may move queue_data)
++	t = NULL;
+ 	if (taskqueue_state.queue_dequeueposition != taskqueue_state.queue_enqueueposition)
+ 	{
+-		taskqueue_task_t *t = taskqueue_state.queue_data[taskqueue_state.queue_dequeueposition];
++		t = taskqueue_state.queue_data[taskqueue_state.queue_dequeueposition];
+ 		taskqueue_state.queue_dequeueposition++;
+ 		if (taskqueue_state.queue_dequeueposition >= taskqueue_state.queue_size)
+ 			taskqueue_state.queue_dequeueposition = 0;
+-		if (t)
+-			TaskQueue_ExecuteTask(t);
+ 	}
++	Thread_AtomicUnlock(&taskqueue_state.command_lock);
++	if (t)
++		TaskQueue_ExecuteTask(t);
+ }
+ 
+ void TaskQueue_WaitForTaskDone(taskqueue_task_t *t)
+ {
+-	qbool done = false;
+-	for (;;)
+-	{
+-		Thread_AtomicLock(&taskqueue_state.command_lock);
+-		done = t->done != 0;
+-		Thread_AtomicUnlock(&taskqueue_state.command_lock);
+-		if (done)
+-			break;
++	while (!TaskQueue_IsDone(t))
+ 		TaskQueue_DistributeTasks();
+-	}
+ }
+ 
+ void TaskQueue_Frame(qbool shutdown)
+@@ -297,7 +316,7 @@ void TaskQueue_Task_CheckTasksDone(taskqueue_task_t *t)
+ 	while (numtasks > 0)
+ 	{
+ 		// check the last task first as it's usually going to be the last to finish, so we do the least work by checking it first
+-		if (!tasks[numtasks - 1].done)
++		if (!TaskQueue_IsDone(&tasks[numtasks - 1]))
+ 		{
+ 			// update our partial progress, then yield to another pending task.
+ 			t->i[0] = numtasks;
+@@ -308,5 +327,5 @@ void TaskQueue_Task_CheckTasksDone(taskqueue_task_t *t)
+ 		}
+ 		numtasks--;
+ 	}
+-	t->done = 1;
++	TaskQueue_SetDone(t);
+ }
+diff --git a/taskqueue.h b/taskqueue.h
+index 0f64cf6fc..e754658e9 100644
+--- a/taskqueue.h
++++ b/taskqueue.h
+@@ -4,14 +4,15 @@
+ 
+ #include <stddef.h>
+ #include "qtypes.h"
++#include "thread.h"
+ 
+ typedef struct taskqueue_task_s
+ {
+ 	// if not NULL, this task must be done before this one will dequeue (faster than simply calling TaskQueue_Yield immediately)
+ 	struct taskqueue_task_s *preceding;
+ 
+-	// use TaskQueue_IsDone() to poll done status
+-	volatile int done;
++	// use TaskQueue_IsDone() to poll done status, and TaskQueue_SetDone() to set it
++	Thread_Atomic done;
+ 
+ 	// function to call, and parameters for it to use
+ 	void(*func)(struct taskqueue_task_s *task);
+@@ -32,6 +33,9 @@ void TaskQueue_Yield(taskqueue_task_t *t);
+ // polls for status of task and returns the result, does not cause tasks to be executed (see TaskQueue_WaitForTaskDone for that)
+ qbool TaskQueue_IsDone(taskqueue_task_t *t);
+ 
++// marks the task as done (call this at the end of the task function), other threads will see everything the task wrote before they see the done status
++void TaskQueue_SetDone(taskqueue_task_t *t);
++
+ // triggers execution of queued tasks, and waits for the specified task to be done
+ void TaskQueue_WaitForTaskDone(taskqueue_task_t *t);
+ 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Fri, 27 Nov 2026 10:23:52 +1100
+Subject: [PATCH] Fix TaskQueue threads never sleeping, never sharing work and
+ losing tasks.
+
+Idle threads never slept because sleepcounter was reset on every pass, so
+each one kept a core busy taking command_lock. They now block on a
+condition variable after THREADSLEEPCOUNT idle checks and are woken by the
+distributor when it gives them a task or tells them to quit. Sys_Sleep is
+not used for this as it is not safe to call from these threads. The idle
+check no longer takes command_lock, so the count is raised to keep the
+spin time similar.
+
+enqueuethread was never advanced, so all tasks were given to the first
+thread no matter how many were running. It now cycles through the threads
+as the comment on it describes.
+
+When the distributor queue had to grow while its contents wrapped around
+the end of the buffer, the tasks at the start were left behind and never
+executed, which made TaskQueue_WaitForTaskDone spin forever. The pending
+tasks are now moved to the start of the new buffer. The queue is also no
+longer allowed to fill completely, as that is indistinguishable from
+empty.
+---
+ taskqueue.c | 87 ++++++++++++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 69 insertions(+), 18 deletions(-)
+
+diff --git a/taskqueue.c b/taskqueue.c
+index cc518f307..1be1334ff 100644
+--- a/taskqueue.c
++++ b/taskqueue.c
+@@ -9,7 +9,7 @@ cvar_t taskqueue_tasksperthread = {CF_CLIENT | CF_SERVER | CF_ARCHIVE, "taskqueu
+ #define RECENTFRAMES 64 // averaging thread activity over this many frames to decide how many threads we need
+ #define THREADTASKS 256 // thread can hold this many tasks in its own queue
+ #define THREADBATCH 64 // thread will run this many tasks before checking status again
+-#define THREADSLEEPCOUNT 1000 // thread will sleep for a little while if it checks this many times and has no work to do
++#define THREADSLEEPCOUNT 10000 // thread will sleep until woken by the distributor if it checks this many times and has no work to do
+ #define CACHELINESIZE 128 // largest cache line size of the supported platforms (POWER and Apple ARM64 use 128, most others 64)
+ 
+ typedef struct taskqueue_state_thread_s
+@@ -17,8 +17,14 @@ typedef struct taskqueue_state_thread_s
+ 	void *handle;
+ 	unsigned int thread_index;
+ 
++	// used by the thread to sleep when it has no work to do
++	void *mutex;
++	void *cond;
++	qbool wake; // protected by mutex
++
+ 	// these are written by the distributor (while holding command_lock)
+-	unsigned int quit;
++	Thread_Atomic quit;
++	qbool sleeping;
+ 	Thread_Atomic enqueueposition;
+ 
+ 	// keep the thread's own writes off the cache line the distributor writes to
+@@ -91,7 +97,7 @@ static int TaskQueue_ThreadFunc(void *d)
+ 	unsigned int sleepcounter = 0;
+ 	for (;;)
+ 	{
+-		qbool quit;
++		qbool gotosleep;
+ 		while (dequeueposition != (unsigned int)Thread_AtomicGet(&s->enqueueposition))
+ 		{
+ 			taskqueue_task_t *t = s->queue[dequeueposition % THREADTASKS];
+@@ -102,33 +108,67 @@ static int TaskQueue_ThreadFunc(void *d)
+ 			Thread_AtomicAdd(&s->dequeueposition, 1);
+ 			sleepcounter = 0;
+ 		}
+-		Thread_AtomicLock(&taskqueue_state.command_lock);
+-		quit = s->quit != 0;
+-		Thread_AtomicUnlock(&taskqueue_state.command_lock);
+-		if (quit)
++		if (Thread_AtomicGet(&s->quit))
+ 			break;
+-		sleepcounter++;
+-		if (sleepcounter >= THREADSLEEPCOUNT)
+-			Sys_Sleep(0.001);
+-		sleepcounter = 0;
++		if (++sleepcounter >= THREADSLEEPCOUNT)
++		{
++			// the distributor only gives us tasks or tells us to quit while holding command_lock, so if we set sleeping here it can not miss that we need a wakeup
++			Thread_AtomicLock(&taskqueue_state.command_lock);
++			gotosleep = !Thread_AtomicGet(&s->quit) && dequeueposition == (unsigned int)Thread_AtomicGet(&s->enqueueposition);
++			if (gotosleep)
++				s->sleeping = true;
++			Thread_AtomicUnlock(&taskqueue_state.command_lock);
++			if (!gotosleep)
++				continue;
++			Thread_LockMutex(s->mutex);
++			while (!s->wake)
++				Thread_CondWait(s->cond, s->mutex);
++			s->wake = false;
++			Thread_UnlockMutex(s->mutex);
++			sleepcounter = 0;
++		}
+ 	}
+ 	return 0;
+ }
+ 
++// wakes up a thread that went to sleep for lack of work, call this with command_lock held
++static void TaskQueue_WakeThread(taskqueue_state_thread_t *s)
++{
++	if (!s->sleeping)
++		return;
++	s->sleeping = false;
++	Thread_LockMutex(s->mutex);
++	s->wake = true;
++	Thread_CondSignal(s->cond);
++	Thread_UnlockMutex(s->mutex);
++}
++
+ void TaskQueue_Enqueue(int numtasks, taskqueue_task_t *tasks)
+ {
+ 	int i;
++	unsigned int pending;
+ 	Thread_AtomicLock(&taskqueue_state.command_lock);
+-	if (taskqueue_state.queue_size <
+-		(taskqueue_state.queue_enqueueposition < taskqueue_state.queue_dequeueposition ? taskqueue_state.queue_size : 0) +
+-		taskqueue_state.queue_enqueueposition - taskqueue_state.queue_dequeueposition + numtasks)
++	pending = (taskqueue_state.queue_enqueueposition < taskqueue_state.queue_dequeueposition ? taskqueue_state.queue_size : 0) +
++		taskqueue_state.queue_enqueueposition - taskqueue_state.queue_dequeueposition;
++	// the queue must never become completely full, because then it would look empty
++	if (taskqueue_state.queue_size <= pending + numtasks)
+ 	{
+ 		// we have to grow the queue...
++		unsigned int j;
+ 		unsigned int newsize = (taskqueue_state.queue_size + numtasks) * 2;
++		taskqueue_task_t **newdata;
+ 		if (newsize < 1024)
+ 			newsize = 1024;
+-		taskqueue_state.queue_data = (taskqueue_task_t **)Mem_Realloc(zonemempool, taskqueue_state.queue_data, sizeof(*taskqueue_state.queue_data) * newsize);
++		newdata = (taskqueue_task_t **)Mem_Alloc(zonemempool, sizeof(*newdata) * newsize);
++		// the pending tasks may wrap around the end of the old queue, so move them to the start of the new one
++		for (j = 0; j < pending; j++)
++			newdata[j] = taskqueue_state.queue_data[(taskqueue_state.queue_dequeueposition + j) % taskqueue_state.queue_size];
++		if (taskqueue_state.queue_data)
++			Mem_Free(taskqueue_state.queue_data);
++		taskqueue_state.queue_data = newdata;
+ 		taskqueue_state.queue_size = newsize;
++		taskqueue_state.queue_dequeueposition = 0;
++		taskqueue_state.queue_enqueueposition = pending;
+ 	}
+ 	for (i = 0; i < numtasks; i++)
+ 	{
+@@ -188,7 +228,8 @@ static void TaskQueue_DistributeTasks(void)
+ 			}
+ 			else
+ 			{
+-				taskqueue_state_thread_t *s = &taskqueue_state.threads[taskqueue_state.enqueuethread];
++				// cycle through the threads, if this one has no room we try the next one on the next attempt
++				taskqueue_state_thread_t *s = &taskqueue_state.threads[taskqueue_state.enqueuethread++ % taskqueue_state.numthreads];
+ 				unsigned int enqueueposition = (unsigned int)Thread_AtomicGet(&s->enqueueposition);
+ 				if (enqueueposition - (unsigned int)Thread_AtomicGet(&s->dequeueposition) < THREADTASKS)
+ 				{
+@@ -197,6 +238,7 @@ static void TaskQueue_DistributeTasks(void)
+ 					// Add rather than Set because Set is not a full barrier in some implementations
+ 					s->queue[enqueueposition % THREADTASKS] = t;
+ 					Thread_AtomicAdd(&s->enqueueposition, 1);
++					TaskQueue_WakeThread(s);
+ 					// since we succeeded in assigning the task, advance the distributor queue
+ 					taskqueue_state.queue_data[taskqueue_state.queue_dequeueposition] = NULL;
+ 					taskqueue_state.queue_dequeueposition++;
+@@ -262,13 +304,18 @@ void TaskQueue_Frame(qbool shutdown)
+ 		// tell extra threads to quit
+ 		Thread_AtomicLock(&taskqueue_state.command_lock);
+ 		for (i = numthreads; i < taskqueue_state.numthreads; i++)
+-			taskqueue_state.threads[i].quit = 1;
++		{
++			Thread_AtomicSet(&taskqueue_state.threads[i].quit, 1);
++			TaskQueue_WakeThread(&taskqueue_state.threads[i]);
++		}
+ 		Thread_AtomicUnlock(&taskqueue_state.command_lock);
+ 		for (i = numthreads; i < taskqueue_state.numthreads; i++)
+ 		{
+ 			if (taskqueue_state.threads[i].handle)
+ 				Thread_WaitThread(taskqueue_state.threads[i].handle, 0);
+ 			taskqueue_state.threads[i].handle = NULL;
++			Thread_DestroyCond(taskqueue_state.threads[i].cond);
++			Thread_DestroyMutex(taskqueue_state.threads[i].mutex);
+ 		}
+ 		// okay we're at the new state now
+ 		taskqueue_state.numthreads = numthreads;
+@@ -280,13 +327,17 @@ void TaskQueue_Frame(qbool shutdown)
+ 		// make sure we're not telling new threads to just quit on startup
+ 		Thread_AtomicLock(&taskqueue_state.command_lock);
+ 		for (i = taskqueue_state.numthreads; i < numthreads; i++)
+-			taskqueue_state.threads[i].quit = 0;
++			Thread_AtomicSet(&taskqueue_state.threads[i].quit, 0);
+ 		Thread_AtomicUnlock(&taskqueue_state.command_lock);
+ 
+ 		// start new threads
+ 		for (i = taskqueue_state.numthreads; i < numthreads; i++)
+ 		{
+ 			taskqueue_state.threads[i].thread_index = i;
++			taskqueue_state.threads[i].sleeping = false;
++			taskqueue_state.threads[i].wake = false;
++			taskqueue_state.threads[i].mutex = Thread_CreateMutex();
++			taskqueue_state.threads[i].cond = Thread_CreateCond();
+ 			taskqueue_state.threads[i].handle = Thread_CreateThread(TaskQueue_ThreadFunc, &taskqueue_state.threads[i]);
+ 		}
+ 
