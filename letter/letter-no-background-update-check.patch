@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Fri, 25 Dec 2026 22:11:31 +1100
+Subject: [PATCH] Do not check for updates in the background.
+
+Packaged builds are updated by the system's package manager. Checking
+GitHub for a newer release once per session, unasked, only makes a network
+request and points to a release page for other builds. Checking for
+updates from the menu still works.
+---
+ src/application.vala | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/src/application.vala b/src/application.vala
+index d0f8a99..5785e95 100644
+--- a/src/application.vala
++++ b/src/application.vala
+@@ -206,7 +206,6 @@ public class Mail.Application : Adw.Application {
+             window.present ();
+             dismiss_setup_window ();
+             queue_welcome (window);
+-            schedule_idle_update_check ();
+             return;
+         }
+ 
