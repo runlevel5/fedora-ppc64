@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Fri, 25 Dec 2026 15:45:49 +1100
+Subject: [PATCH] Fall back to the desktop resolution when the fullscreen mode
+ is unavailable.
+
+When vid_fullscreen is set without vid_desktopfullscreen and the display
+does not have the requested resolution, VID_ApplyDisplayMode() returned
+before the window was made fullscreen and before vid.mode.width and
+vid.mode.height were set. At startup that left a 0x0 video mode, reported
+as "desktop fullscreen 0x0 0bpp", and nothing was drawn: a black screen.
+This happens with a config.cfg saved on a display of a higher resolution.
+
+Use desktop fullscreen in that case, and in the other cases where the
+mode can not be set.
+---
+ vid_sdl.c | 21 +++++++++++++--------
+ 1 file changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/vid_sdl.c b/vid_sdl.c
+index ea6fe26e0..e2fb04cf8 100644
+--- a/vid_sdl.c
++++ b/vid_sdl.c
+@@ -1434,30 +1434,35 @@ static void VID_ApplyDisplayMode(const viddef_mode_t *mode)
+ 			{
+ 				// SDL_GetError() returns a random unrelated error if this fails (in 2.26.5)
+ 				Con_Printf(CON_ERROR "Error getting closest mode to %ix%i@%ihz for display %i\n", modewanted.w, modewanted.h, modewanted.refresh_rate, vid.mode.display);
+-				return;
++				fullscreenwanted = SDL_WINDOW_FULLSCREEN_DESKTOP;
+ 			}
+-			if (SDL_GetCurrentDisplayMode(displaywanted, &modecurrent) < 0)
++			else if (SDL_GetCurrentDisplayMode(displaywanted, &modecurrent) < 0)
+ 			{
+ 				Con_Printf(CON_ERROR "Error getting current mode of display %i: \"%s\"\n", vid.mode.display, SDL_GetError());
+-				return;
++				fullscreenwanted = SDL_WINDOW_FULLSCREEN_DESKTOP;
+ 			}
+-			if (memcmp(&modecurrent, &modefinal, sizeof(modecurrent)) != 0)
++			else if (memcmp(&modecurrent, &modefinal, sizeof(modecurrent)) != 0)
+ 			{
+ 				if (mode->width != modefinal.w || mode->height != modefinal.h)
+ 				{
+ 					Con_Printf(CON_WARN "Display %i doesn't support resolution %ix%i\n", vid.mode.display, modewanted.w, modewanted.h);
+-					return;
++					fullscreenwanted = SDL_WINDOW_FULLSCREEN_DESKTOP;
+ 				}
+-				if (SDL_SetWindowDisplayMode(window, &modefinal) < 0)
++				else if (SDL_SetWindowDisplayMode(window, &modefinal) < 0)
+ 				{
+ 					Con_Printf(CON_ERROR "Error setting mode %ix%i@%ihz for display %i: \"%s\"\n", modefinal.w, modefinal.h, modefinal.refresh_rate, vid.mode.display, SDL_GetError());
+-					return;
++					fullscreenwanted = SDL_WINDOW_FULLSCREEN_DESKTOP;
+ 				}
+ 				// HACK to work around SDL BUG when switching from a lower to a higher res:
+ 				// the display res gets increased but the window size isn't increased
+ 				// (unless we do this first; switching to windowed mode first also works).
+-				SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
++				else
++					SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+ 			}
++			// the mode can not be used: the desktop's one is better than leaving
++			// the window without a size, with nothing drawn
++			if (fullscreenwanted == SDL_WINDOW_FULLSCREEN_DESKTOP)
++				Con_Printf(CON_WARN "Using the desktop resolution of display %i instead\n", vid.mode.display);
+ 		}
+ 
+ 		if (SDL_SetWindowFullscreen(window, fullscreenwanted) < 0)
