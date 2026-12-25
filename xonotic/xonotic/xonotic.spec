@@ -5,19 +5,23 @@
 %global commit 6d754e4372fea51fd97689231ecd2ebcbb4c9ad7
 %global shortcommit %(c=%{commit}; echo ${c:0:9})
 %global dpver 20261105
+# The game data this goes with, see xonotic-data
+%global datadate 20261223
 
 %global dqmirror1 http://distcache.freebsd.org/ports-distfiles/quake-data/quakesw-1.0.6.tar.gz
 %global dqmirror2 https://www.libsdl.org/projects/quake/data/quakesw-1.0.6.tar.gz
 
 Summary: Multiplayer, deathmatch oriented first person shooter
 Name: xonotic
-Version: 0.8.6
-Release: 9%{?dist}
+Version: 0.8.6^%{datadate}
+# Counts on from Fedora's 9, for the darkplaces packages, whose version does
+# not change with the game data
+Release: 10%{?dist}
 License: GPL-2.0-or-later and LGPL-2.0-or-later
 URL: http://www.xonotic.org/
 Source0: https://github.com/DarkPlacesEngine/DarkPlaces/archive/%{commit}/DarkPlaces-%{shortcommit}.tar.gz
 Source1: %{name}.desktop
-# misc/logos/icons_png/xonotic_256.png of Xonotic 0.8.6
+# misc/logos/icons_png/xonotic_256.png of Xonotic
 Source2: xonotic_256.png
 Source10: darkplaces-quake.sh
 Source11: darkplaces-quake.autodlrc
@@ -41,6 +45,11 @@ Patch5: darkplaces-pr323-snd-convert-int.patch
 # Patch4 adds to sys.h. As in the pull request, under __powerpc__, it would
 # never be defined, that branch no longer being reached on ppc64le.
 Patch6: darkplaces-skeletal-vsx.patch
+# With vid_fullscreen and a resolution the display does not have, as from a
+# config.cfg saved on another display, the engine started with a 0x0 video
+# mode and a black screen: use the desktop's resolution then. Not sent
+# upstream yet.
+Patch7: darkplaces-fullscreen-mode-fallback.patch
 BuildRequires: make
 BuildRequires: gcc
 BuildRequires: desktop-file-utils
@@ -279,6 +288,12 @@ EOF
 
 
 %changelog
+* Fri Dec 25 2026 Trung Lê <8@tle.id.au> - 0.8.6^20261223-10
+- Go with the xonotic-data snapshot of 2026-12-23: the settings of 0.8.6
+  have the dedicated server warn about some 330 unknown client commands
+- Fix a black screen at startup when the saved fullscreen resolution is not
+  one the display has
+
 * Fri Dec 25 2026 Trung Lê <8@tle.id.au> - 0.8.6-9
 - Build DarkPlaces from upstream git 6d754e437 (2026-11-05), in place of the
   copy in Xonotic's release archive
