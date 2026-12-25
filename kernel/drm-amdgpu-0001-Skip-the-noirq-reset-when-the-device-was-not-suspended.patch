@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 44935105ebce27c7229289ac2dab146ac0e40bd8 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
-Date: Thu, 24 Dec 2026 22:09:38 +1100
-Subject: [PATCH] drm/amdgpu: Skip the noirq reset when the device was not
+Date: Fri, 25 Dec 2026 17:58:58 +1100
+Subject: [PATCH 1/2] drm/amdgpu: Skip the noirq reset when the device was not
  suspended
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -13,8 +13,8 @@ resuming it in the same case. amdgpu_pmops_suspend_noirq() has no such
 check: it resets the device whenever amdgpu_acpi_should_gpu_reset()
 returns true.
 
-The two disagree for an APU without IMU when the suspend target is
-PM_SUSPEND_STANDBY:
+The two disagree for an APU without IMU when the suspend target
+is PM_SUSPEND_STANDBY:
 
  - amdgpu_acpi_is_s3_active() is false, the target is not PM_SUSPEND_MEM
  - amdgpu_acpi_is_s0ix_active() is false, the target is not
@@ -59,5 +59,5 @@ index 5bd34ee2717b..5e64119ac739 100644
  		amdgpu_device_lock_reset_domain(adev->reset_domain);
  		r = amdgpu_asic_reset(adev);
 -- 
-2.56.1
+2.98.0
 

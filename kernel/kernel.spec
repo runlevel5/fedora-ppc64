@@ -1199,7 +1199,9 @@ Patch132: powernv-hibernation-wip-0003-fixes-from-the-second-review.patch
 # fails the driver's restore (SMU: No response) and drops off the bus. With
 # them, on the same Blackbird (2026-12-24), five devices-level dry runs and
 # one hibernate, power off and resume cycle passed with the display back.
-# Not posted to amd-gfx yet.
+# Posted to amd-gfx on 2026-12-25, these files are the patches as sent:
+# Message-ID <20261225110847.37243-1-8@tle.id.au>
+# Patch 2 must not be applied without patch 1.
 Patch133: drm-amdgpu-0001-Skip-the-noirq-reset-when-the-device-was-not-suspended.patch
 Patch134: drm-amdgpu-0002-Make-the-freeze-time-reset-decision-independent-of-ACPI.patch
 
@@ -1209,6 +1211,9 @@ Patch134: drm-amdgpu-0002-Make-the-freeze-time-reset-decision-independent-of-ACP
 # desktop session loses the card. Kept here as a backup and NOT applied.
 # Posted as an RFC to linux-pm on 2026-12-25:
 # Message-ID <20261225001229.42119-1-8@tle.id.au>
+# Withdrawn in that thread the same day: the pass breaks drivers that
+# resume in ->restore_early() or that already resumed in ->thaw(). Do not
+# apply it; a different fix is to follow.
 # On the same Blackbird, with the patches above, a GNOME session on the
 # Radeon survived a forced write failure. Not tested on any ACPI machine.
 Patch135: pm-hibernate-0001-Resume-devices-when-the-image-cannot-be-saved.patch
