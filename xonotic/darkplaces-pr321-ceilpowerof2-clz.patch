@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Fri, 27 Nov 2026 14:30:43 +1100
+Subject: [PATCH] Use the count leading zeros builtin in CeilPowerOf2.
+
+With GCC and Clang this replaces the loop, which shifts one bit per
+iteration, with a single count leading zeros instruction. The loop is
+kept for other compilers.
+---
+ mathlib.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/mathlib.c b/mathlib.c
+index 4c19dfe1d..9a1ef94f5 100644
+--- a/mathlib.c
++++ b/mathlib.c
+@@ -291,6 +291,13 @@ void RotatePointAroundVector( vec3_t dst, const vec3_t dir, const vec3_t point,
+ // returns the smallest integer greater than or equal to "value", or 0 if "value" is too big
+ unsigned int CeilPowerOf2(unsigned int value)
+ {
++#if defined(__GNUC__) || defined(__clang__)
++	if (value > (1U << (sizeof(int) * 8 - 1)))
++		return 0;
++
++	// the number of bits needed to represent value - 1 is the exponent of the result
++	return value > 1 ? 1U << (sizeof(int) * 8 - __builtin_clz(value - 1)) : 1;
++#else
+ 	unsigned int ceilvalue;
+ 
+ 	if (value > (1U << (sizeof(int) * 8 - 1)))
+@@ -301,6 +308,7 @@ unsigned int CeilPowerOf2(unsigned int value)
+ 		ceilvalue <<= 1;
+ 
+ 	return ceilvalue;
++#endif
+ }
+ 
+ 
