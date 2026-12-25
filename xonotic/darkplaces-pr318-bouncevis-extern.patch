@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Fri, 27 Nov 2026 08:59:54 +1100
+Subject: [PATCH] Add missing extern to the r_vis_bouncevis declaration in
+ render.h.
+
+Without it every file including render.h defines the cvar, which fails to
+link with "multiple definition of r_vis_bouncevis" on compilers that
+default to -fno-common (GCC 10 and later, Clang 11 and later).
+---
+ render.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/render.h b/render.h
+index 81bf8d6b8..eec9fab90 100644
+--- a/render.h
++++ b/render.h
+@@ -523,7 +523,7 @@ skinframe_t *R_SkinFrame_LoadInternalUsingTexture(const char *name, int texturef
+ 
+ rtexture_t *R_GetCubemap(const char *basename);
+ 
+-cvar_t r_vis_bouncevis;
++extern cvar_t r_vis_bouncevis;
+ void R_View_WorldVisibility_NewFrame(void);
+ void R_BounceVis(unsigned int newrays, unsigned int bounces, vec3_t vieworigin, vec_t scatter, vec_t minradius, vec_t maxradius, vec3_t vismins, vec3_t vismaxs, int skipmaterialflagsmask, qbool ortho, qbool frustum);
+ 
