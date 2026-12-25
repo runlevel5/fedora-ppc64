@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 27cd6ca97e557125baccf0c4e04bedfda31e0406 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
-Date: Thu, 24 Dec 2026 22:09:41 +1100
-Subject: [PATCH] drm/amdgpu: Make the freeze-time reset decision independent
- of ACPI
+Date: Fri, 25 Dec 2026 17:59:00 +1100
+Subject: [PATCH 2/2] drm/amdgpu: Make the freeze-time reset decision
+ independent of ACPI
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -36,25 +36,46 @@ is the same as before.
 Without CONFIG_ACPI:
 
  - Everything that uses the freeze callback (hibernation, including the
-   kernel that loads the image, and kexec jump) now resets the device
-   after suspending it, except for APUs with IMU and SR-IOV VFs, as with
-   ACPI. This applies to every discrete GPU the driver supports, and a
-   reset that fails makes the freeze fail.
- - System suspend: no change. in_s0ix and in_s3 are never set, so
-   amdgpu_pmops_suspend_noirq() returns before the reset decision.
+   kernel that loads the image, kexec jump and Xen suspend) now resets
+   the device after suspending it, except for APUs with IMU and SR-IOV
+   VFs, as with ACPI. This applies to every discrete GPU the driver
+   supports, and a reset that fails makes the freeze fail.
+ - System suspend: no change, given the previous patch. in_s0ix and
+   in_s3 are never set, so amdgpu_pmops_suspend_noirq() returns before
+   the reset decision.
+
+The freeze callback reset the device unconditionally until commit
+b589626674de ("drm/amdgpu: skip ASIC reset for APUs when go to S4"),
+which introduced the helper and its stub, so for discrete GPUs this
+restores what kernels without CONFIG_ACPI did before that commit. The
+ASIC reset code itself (si.c, cik.c, vi.c, soc15.c, nv.c, soc21.c,
+soc24.c, amdgpu_reset.c) makes no ACPI calls.
+
+This patch must not be applied without the previous one. On its own it
+would make system suspend on a kernel without CONFIG_ACPI reset a
+device that was not suspended and will not be resumed. For that reason
+it carries no Fixes: tag.
+
+Since commit 530694f54dd5 ("drm/amdgpu: do not resume device in thaw
+for normal hibernation") the device is not resumed in ->thaw() once a
+hibernation image has been created, and if the image then cannot be
+saved nothing resumes it. That problem exists on these systems already;
+after this patch the device has additionally been reset. It is being
+discussed separately:
+https://lore.kernel.org/r/20261225001229.42119-1-8@tle.id.au
 
 Tested on one machine, a Raptor Blackbird (POWER9, PowerNV) with v7.4.
 Hibernation on PowerNV is not in mainline; the test kernel carries
 work-in-progress patches for it.
 
 With both patches applied, five of five pm_test "devices" cycles and one
-hibernate, power off and resume cycle passed, with the display back each
-time. Without them, on the same kernel and machine, the first pm_test
-"devices" cycle failed as shown above.
+hibernate, power off and resume cycle passed, with a working display
+afterwards. Without them, on the same kernel and machine, the first
+pm_test "devices" cycle failed as shown above.
 
-Not tested: any machine with ACPI, system suspend, APUs, kexec jump.
+Not tested: any machine with ACPI, system suspend, APUs, kexec jump,
+Xen, or any GPU other than Navi 23.
 
-Fixes: b589626674de ("drm/amdgpu: skip ASIC reset for APUs when go to S4")
 Signed-off-by: Trung Lê <8@tle.id.au>
 ---
  drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.c | 27 ---------------------
@@ -176,5 +197,5 @@ index 5e64119ac739..ebe0de403af5 100644
  		r = amdgpu_asic_reset(adev);
  		amdgpu_device_unlock_reset_domain(adev->reset_domain);
 -- 
-2.56.1
+2.98.0
 
