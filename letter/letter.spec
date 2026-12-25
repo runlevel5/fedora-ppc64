@@ -1,13 +1,16 @@
 %global app_id  io.github.stalvatero.Letter
 
 Name:           letter
-Version:        1.7.0
+Version:        1.8.0
 Release:        1%{?dist}
 Summary:        Email client for GNOME
 
 License:        GPL-3.0-or-later
 URL:            https://github.com/stalvatero/letter
 Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
+# Packaged builds are updated by dnf: no unasked check of GitHub for a newer
+# release. "Check for Updates" in the menu still works.
+Patch0:         letter-no-background-update-check.patch
 
 BuildRequires:  gcc
 BuildRequires:  meson >= 1.3
@@ -53,7 +56,7 @@ Exchange, IMAP/SMTP) and reads and sends mail through Evolution Data Server,
 like GNOME Calendar and Contacts.
 
 %prep
-%autosetup
+%autosetup -p1
 
 %conf
 %meson -Dprofile=default
@@ -80,5 +83,9 @@ like GNOME Calendar and Contacts.
 %{_metainfodir}/%{app_id}.metainfo.xml
 
 %changelog
+* Fri Dec 25 2026 Trung Lê <8@tle.id.au> - 1.8.0-1
+- Update to 1.8.0
+- Do not check GitHub for updates in the background
+
 * Thu Oct 22 2026 Trung Lê <trung.le@ruby-journal.com> - 1.7.0-1
 - Initial package
