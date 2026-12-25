@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Fri, 27 Nov 2026 14:31:21 +1100
+Subject: [PATCH] Use an int temporary in S_ConvertPaintBuffer.
+
+The 16bit and 8bit conversions stored the sample, already converted to
+int, in a float variable before clamping it, so every sample went from
+float to int, back to float and to int again. With an int temporary the
+output is the same and the extra conversions are gone.
+---
+ snd_mix.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/snd_mix.c b/snd_mix.c
+index 41358feeb..1eb2de625 100644
+--- a/snd_mix.c
++++ b/snd_mix.c
+@@ -129,7 +129,7 @@ static void S_SoftClipPaintBuffer(portable_sampleframe_t *painted_ptr, int nbfra
+ static void S_ConvertPaintBuffer(portable_sampleframe_t *painted_ptr, void *rb_ptr, int nbframes, int width, int nchannels)
+ {
+ 	int i;
+-	float val;
++	int val;
+ 	if (width == 4)  // 32bit float
+ 	{
+ 		float *snd_out = (float*)rb_ptr;
