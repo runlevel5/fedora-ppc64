@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 19 Dec 2026 15:48:18 +1100
+Subject: [PATCH] WIP powernv hibernation: fixes from the second review
+
+Work in progress, not for posting.
+---
+ arch/powerpc/kernel/swsusp.c         | 20 -----------------
+ arch/powerpc/kernel/swsusp_64.c      |  5 +++++
+ arch/powerpc/platforms/powernv/smp.c | 32 +++++++++++++++++++---------
+ 3 files changed, 27 insertions(+), 30 deletions(-)
+
+diff --git a/arch/powerpc/kernel/swsusp.c b/arch/powerpc/kernel/swsusp.c
+index a67157b014fc..fcf6bb1fcd69 100644
+--- a/arch/powerpc/kernel/swsusp.c
++++ b/arch/powerpc/kernel/swsusp.c
+@@ -20,12 +20,8 @@
+ #include <asm/firmware.h>
+ #include <asm/ultravisor.h>
+ 
+-static u64 hibernate_saved_tb;
+-
+ void save_processor_state(void)
+ {
+-	hibernate_saved_tb = get_tb();
+-
+ 	/*
+ 	 * flush out all the special registers so we don't need
+ 	 * to save them in the snapshot
+@@ -40,25 +36,9 @@ void save_processor_state(void)
+ 
+ void restore_processor_state(void)
+ {
+-#ifdef CONFIG_PPC64
+-	hibernate_resume_timebase(hibernate_saved_tb);
+-#endif
+ #ifdef CONFIG_PPC32
+ 	switch_mmu_context(current->active_mm, current->active_mm, NULL);
+ #endif
+-#ifdef CONFIG_PPC_BOOK3S_64
+-	/*
+-	 * The boot kernel left its own values in the registers that select
+-	 * the page tables. Point them back at the tables of this kernel.
+-	 */
+-	if (radix_enabled()) {
+-		if (!firmware_has_feature(FW_FEATURE_LPAR))
+-			set_ptcr_when_no_uv(__pa(partition_tb) |
+-					    (PATB_SIZE_SHIFT - 12));
+-		mtspr(SPRN_PID, current->active_mm->context.id);
+-		isync();
+-	}
+-#endif
+ }
+ 
+ /*
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index de177698219c..f8065ddbe4ff 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -19,6 +19,7 @@
+ #include <asm/xive.h>
+ #include <asm/hw_irq.h>
+ #include <asm/paca.h>
++#include <asm/ultravisor.h>
+ #include <asm/reg.h>
+ #include <linux/cpumask.h>
+ #include <linux/smp.h>
+@@ -44,6 +45,10 @@ void do_after_copyback(u64 saved_tb)
+ 		 * PID still has the value of the task that loaded the image,
+ 		 * in the kernel that loaded it.
+ 		 */
++		/* PTCR and PID still hold the loading kernel's values */
++		if (!firmware_has_feature(FW_FEATURE_LPAR))
++			set_ptcr_when_no_uv(__pa(partition_tb) |
++					    (PATB_SIZE_SHIFT - 12));
+ 		radix__switch_mmu_context(NULL, current->active_mm);
+ 		tlbiel_all();
+ 	} else {
+diff --git a/arch/powerpc/platforms/powernv/smp.c b/arch/powerpc/platforms/powernv/smp.c
+index 89e1f3200c68..2c5fcc8e0ab4 100644
+--- a/arch/powerpc/platforms/powernv/smp.c
++++ b/arch/powerpc/platforms/powernv/smp.c
+@@ -202,28 +202,33 @@ static bool pnv_cpu_in_kernel(int cpu)
+ 
+ int hibernate_resume_nonboot_cpu_disable(void)
+ {
++	cpumask_var_t was_offline;
+ 	int cpu, ret, tries;
+ 
+ 	if (!firmware_has_feature(FW_FEATURE_OPAL))
+ 		return suspend_disable_secondary_cpus();
+ 
++	if (!alloc_cpumask_var(&was_offline, GFP_KERNEL))
++		return -ENOMEM;
++
++	/* CPUs offline already are asleep in pnv_cpu_offline_self() */
++	cpumask_andnot(was_offline, cpu_present_mask, cpu_online_mask);
++
+ 	pnv_hibernate_return_cpus = true;
+ 	smp_wmb();
+ 	ret = suspend_disable_secondary_cpus();
+ 	if (ret)
+ 		goto out;
+ 
++	/* Wake those, so that they see the flag */
++	for_each_cpu(cpu, was_offline)
++		if (pnv_cpu_in_kernel(cpu))
++			arch_smp_send_reschedule(cpu);
++
+ 	for_each_present_cpu(cpu) {
+ 		if (cpu_online(cpu))
+ 			continue;
+ 
+-		/*
+-		 * A CPU that was offline already is asleep in
+-		 * pnv_cpu_offline_self(). Wake it, so that it sees the flag.
+-		 */
+-		if (pnv_cpu_in_kernel(cpu))
+-			arch_smp_send_reschedule(cpu);
+-
+ 		/* Wait for it to arrive in the firmware */
+ 		for (tries = 0; tries < 5000 && pnv_cpu_in_kernel(cpu); tries++)
+ 			mdelay(1);
+@@ -232,13 +237,20 @@ int hibernate_resume_nonboot_cpu_disable(void)
+ 			ret = -EBUSY;
+ 			goto out;
+ 		}
+-
+-		/* Should the resume fail, this kernel must start it afresh too */
+-		paca_ptrs[cpu]->cpu_start = 0;
+ 	}
+ out:
+ 	/* Only now: the last CPU to go may not have looked yet */
+ 	pnv_hibernate_return_cpus = false;
++
++	/*
++	 * Whatever is in the firmware now has to be started afresh, by this
++	 * kernel should the resume fail, and by the resumed one otherwise.
++	 */
++	for_each_present_cpu(cpu)
++		if (!cpu_online(cpu) && !pnv_cpu_in_kernel(cpu))
++			paca_ptrs[cpu]->cpu_start = 0;
++
++	free_cpumask_var(was_offline);
+ 	return ret;
+ }
+ #endif
