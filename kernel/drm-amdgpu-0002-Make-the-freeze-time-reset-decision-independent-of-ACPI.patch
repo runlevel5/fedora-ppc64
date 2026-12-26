@@ -1,11 +1,8 @@
-From 27cd6ca97e557125baccf0c4e04bedfda31e0406 Mon Sep 17 00:00:00 2001
+From 118606f73583232457c3dade12eb1e3092c10088 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
-Date: Fri, 25 Dec 2026 17:59:00 +1100
+Date: Sat, 26 Dec 2026 19:22:50 +1100
 Subject: [PATCH 2/2] drm/amdgpu: Make the freeze-time reset decision
  independent of ACPI
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
 
 amdgpu_pmops_freeze() suspends the device and then resets it if
 amdgpu_acpi_should_gpu_reset() returns true. Without CONFIG_ACPI that
@@ -45,16 +42,18 @@ Without CONFIG_ACPI:
    the reset decision.
 
 The freeze callback reset the device unconditionally until commit
-b589626674de ("drm/amdgpu: skip ASIC reset for APUs when go to S4"),
-which introduced the helper and its stub, so for discrete GPUs this
-restores what kernels without CONFIG_ACPI did before that commit. The
-ASIC reset code itself (si.c, cik.c, vi.c, soc15.c, nv.c, soc21.c,
-soc24.c, amdgpu_reset.c) makes no ACPI calls.
+b589626674de ("drm/amdgpu: skip ASIC reset for APUs when go to S4")
+made it ask amdgpu_acpi_should_gpu_reset() first, so for discrete GPUs
+this restores what kernels without CONFIG_ACPI did before that commit.
+The helper and its stub are older: commit 0223e516470a ("drm/amd: Don't
+reset dGPUs if the system is going to s2idle") added them for system
+suspend. The ASIC reset code itself (si.c, cik.c, vi.c, soc15.c, nv.c,
+soc21.c, soc24.c, amdgpu_reset.c) makes no ACPI calls.
 
 This patch must not be applied without the previous one. On its own it
 would make system suspend on a kernel without CONFIG_ACPI reset a
 device that was not suspended and will not be resumed. For that reason
-it carries no Fixes: tag.
+it is marked so that it is not picked for stable on its own.
 
 Since commit 530694f54dd5 ("drm/amdgpu: do not resume device in thaw
 for normal hibernation") the device is not resumed in ->thaw() once a
@@ -76,7 +75,8 @@ pm_test "devices" cycle failed as shown above.
 Not tested: any machine with ACPI, system suspend, APUs, kexec jump,
 Xen, or any GPU other than Navi 23.
 
-Signed-off-by: Trung Lê <8@tle.id.au>
+Fixes: b589626674de ("drm/amdgpu: skip ASIC reset for APUs when go to S4")
+Cc: <stable+noautosel@kernel.org> # needs the previous patch
 ---
  drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.c | 27 ---------------------
  drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.h |  2 --

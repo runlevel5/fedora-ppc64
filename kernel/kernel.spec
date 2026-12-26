@@ -1199,8 +1199,11 @@ Patch132: powernv-hibernation-wip-0003-fixes-from-the-second-review.patch
 # fails the driver's restore (SMU: No response) and drops off the bus. With
 # them, on the same Blackbird (2026-12-24), five devices-level dry runs and
 # one hibernate, power off and resume cycle passed with the display back.
-# Posted to amd-gfx on 2026-12-25, these files are the patches as sent:
+# Posted to amd-gfx on 2026-12-25:
 # Message-ID <20261225110847.37243-1-8@tle.id.au>
+# Patch 1 is the file as sent. Patch 2 has the same code with its commit
+# message corrected after review (origin of the helper, Fixes: with
+# stable+noautosel); that version has not been sent and is not signed off.
 # Patch 2 must not be applied without patch 1.
 Patch133: drm-amdgpu-0001-Skip-the-noirq-reset-when-the-device-was-not-suspended.patch
 Patch134: drm-amdgpu-0002-Make-the-freeze-time-reset-decision-independent-of-ACPI.patch
