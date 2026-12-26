@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 19 Dec 2026 14:02:03 +1100
+Subject: [PATCH] WIP powernv hibernation: return CPUs to firmware the way
+ kexec does
+
+Work in progress, not for posting.
+---
+ arch/powerpc/platforms/powernv/smp.c | 72 +++++++++++++++++++++-------
+ 1 file changed, 54 insertions(+), 18 deletions(-)
+
+diff --git a/arch/powerpc/platforms/powernv/smp.c b/arch/powerpc/platforms/powernv/smp.c
+index 0e3279d88530..89e1f3200c68 100644
+--- a/arch/powerpc/platforms/powernv/smp.c
++++ b/arch/powerpc/platforms/powernv/smp.c
+@@ -175,35 +175,71 @@ static void pnv_flush_interrupts(void)
+  */
+ static bool pnv_hibernate_return_cpus;
+ 
++/* Hand this CPU back to the firmware, the way kexec does. Does not return. */
++static void pnv_hibernate_return_cpu(void)
++{
++	if (xive_enabled())
++		xive_teardown_cpu();
++
++	/* Nothing of this CPU's may be pending once it is gone */
++	mb();
++	opal_return_cpu();
++	for (;;)
++		;
++}
++
++/* Is the CPU still in the kernel, as far as the firmware knows? */
++static bool pnv_cpu_in_kernel(int cpu)
++{
++	uint8_t status;
++
++	if (opal_query_cpu_status(get_hard_smp_processor_id(cpu), &status) !=
++	    OPAL_SUCCESS)
++		return true;
++
++	return status == OPAL_THREAD_STARTED;
++}
++
+ int hibernate_resume_nonboot_cpu_disable(void)
+ {
+ 	int cpu, ret, tries;
+-	uint8_t status;
+ 
+ 	if (!firmware_has_feature(FW_FEATURE_OPAL))
+ 		return suspend_disable_secondary_cpus();
+ 
+ 	pnv_hibernate_return_cpus = true;
++	smp_wmb();
+ 	ret = suspend_disable_secondary_cpus();
+-	pnv_hibernate_return_cpus = false;
+ 	if (ret)
+-		return ret;
++		goto out;
+ 
+ 	for_each_present_cpu(cpu) {
+ 		if (cpu_online(cpu))
+ 			continue;
+-		/* Wait for it to arrive in the firmware. */
+-		for (tries = 0; tries < 1000; tries++) {
+-			if (opal_query_cpu_status(get_hard_smp_processor_id(cpu),
+-						  &status) != OPAL_SUCCESS ||
+-			    status != OPAL_THREAD_STARTED)
+-				break;
++
++		/*
++		 * A CPU that was offline already is asleep in
++		 * pnv_cpu_offline_self(). Wake it, so that it sees the flag.
++		 */
++		if (pnv_cpu_in_kernel(cpu))
++			arch_smp_send_reschedule(cpu);
++
++		/* Wait for it to arrive in the firmware */
++		for (tries = 0; tries < 5000 && pnv_cpu_in_kernel(cpu); tries++)
+ 			mdelay(1);
++		if (pnv_cpu_in_kernel(cpu)) {
++			pr_err("CPU%d did not return to the firmware\n", cpu);
++			ret = -EBUSY;
++			goto out;
+ 		}
+-		/* Should the resume fail, this kernel must start it afresh too. */
++
++		/* Should the resume fail, this kernel must start it afresh too */
+ 		paca_ptrs[cpu]->cpu_start = 0;
+ 	}
+-	return 0;
++out:
++	/* Only now: the last CPU to go may not have looked yet */
++	pnv_hibernate_return_cpus = false;
++	return ret;
+ }
+ #endif
+ 
+@@ -238,13 +274,8 @@ static void pnv_cpu_offline_self(void)
+ 		goto out;
+ 
+ #ifdef CONFIG_HIBERNATION
+-	if (pnv_hibernate_return_cpus) {
+-		/* Nothing of this CPU's may be pending once it is gone */
+-		mb();
+-		opal_return_cpu();
+-		for (;;)
+-			;
+-	}
++	if (pnv_hibernate_return_cpus)
++		pnv_hibernate_return_cpu();
+ #endif
+ 
+ 	unexpected_mask = ~(PACA_IRQ_DEC | PACA_IRQ_HMI | PACA_IRQ_HARD_DIS);
+@@ -270,6 +301,11 @@ static void pnv_cpu_offline_self(void)
+ 	pnv_program_cpu_hotplug_lpcr(cpu, lpcr_val);
+ 
+ 	while (!generic_check_cpu_restart(cpu)) {
++#ifdef CONFIG_HIBERNATION
++		/* Woken to be given back before a resume from hibernation? */
++		if (pnv_hibernate_return_cpus)
++			pnv_hibernate_return_cpu();
++#endif
+ 		/*
+ 		 * Clear IPI flag, since we don't handle IPIs while
+ 		 * offline, except for those when changing micro-threading

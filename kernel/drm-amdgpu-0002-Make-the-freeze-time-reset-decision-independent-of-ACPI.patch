@@ -1,0 +1,205 @@
+From 118606f73583232457c3dade12eb1e3092c10088 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 26 Dec 2026 19:22:50 +1100
+Subject: [PATCH v2 2/2] drm/amdgpu: Make the freeze-time reset decision
+ independent of ACPI
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+amdgpu_pmops_freeze() suspends the device and then resets it if
+amdgpu_acpi_should_gpu_reset() returns true. Without CONFIG_ACPI that
+function is a stub returning false, so the device is never reset there,
+although nothing in the function uses ACPI: the one ACPI helper it
+calls, amdgpu_acpi_is_s3_active(), has a stub of its own.
+
+On a POWER9 PowerNV machine (no ACPI) with a Radeon RX 6600 XT (Navi 23)
+the restore of a pm_test "devices" hibernation cycle then fails:
+
+  amdgpu 0000:03:00.0: SMU is resuming...
+  [...]
+  amdgpu 0000:03:00.0: SMU: No response msg_reg: 36 resp_reg: 0
+  in params:00000000
+  amdgpu 0000:03:00.0: RunDcBtc failed!
+  amdgpu 0000:03:00.0: Failed to setup smc hw!
+  amdgpu 0000:03:00.0: resume of IP block <smu> failed -62
+  amdgpu 0000:03:00.0: amdgpu_device_ip_resume failed (-62).
+  amdgpu 0000:03:00.0: PM: dpm_run_callback(): pci_pm_restore returns -62
+
+After that EEH freezes the PHB, the driver reports "device lost from
+bus!" and GPU recovery fails with -19.
+
+Move the function next to its two callers in amdgpu_drv.c, name it
+amdgpu_should_gpu_reset() and drop the stub. With CONFIG_ACPI the code
+is the same as before.
+
+Without CONFIG_ACPI:
+
+ - Everything that uses the freeze callback (hibernation, including the
+   kernel that loads the image, kexec jump and Xen suspend) now resets
+   the device after suspending it, except for APUs with IMU and SR-IOV
+   VFs, as with ACPI. This applies to every discrete GPU the driver
+   supports, and a reset that fails makes the freeze fail.
+ - System suspend: no change, given the previous patch. in_s0ix and
+   in_s3 are never set, so amdgpu_pmops_suspend_noirq() returns before
+   the reset decision.
+
+The freeze callback reset the device unconditionally until commit
+b589626674de ("drm/amdgpu: skip ASIC reset for APUs when go to S4")
+made it ask amdgpu_acpi_should_gpu_reset() first, so for discrete GPUs
+this restores what kernels without CONFIG_ACPI did before that commit.
+The helper and its stub are older: commit 0223e516470a ("drm/amd: Don't
+reset dGPUs if the system is going to s2idle") added them for system
+suspend. The ASIC reset code itself (si.c, cik.c, vi.c, soc15.c, nv.c,
+soc21.c, soc24.c, amdgpu_reset.c) makes no ACPI calls.
+
+This patch must not be applied without the previous one. On its own it
+would make system suspend on a kernel without CONFIG_ACPI reset a
+device that was not suspended and will not be resumed. For that reason
+it is marked so that it is not picked for stable on its own.
+
+Since commit 530694f54dd5 ("drm/amdgpu: do not resume device in thaw
+for normal hibernation") the device is not resumed in ->thaw() once a
+hibernation image has been created, and if the image then cannot be
+saved nothing resumes it. That problem exists on these systems already;
+after this patch the device has additionally been reset. It is being
+discussed separately:
+https://lore.kernel.org/r/20261225001229.42119-1-8@tle.id.au
+
+Tested on one machine, a Raptor Blackbird (POWER9, PowerNV) with v7.4.
+Hibernation on PowerNV is not in mainline; the test kernel carries
+work-in-progress patches for it.
+
+With both patches applied, five of five pm_test "devices" cycles and one
+hibernate, power off and resume cycle passed, with a working display
+afterwards. Without them, on the same kernel and machine, the first
+pm_test "devices" cycle failed as shown above.
+
+Not tested: any machine with ACPI, system suspend, APUs, kexec jump,
+Xen, or any GPU other than Navi 23.
+
+Fixes: b589626674de ("drm/amdgpu: skip ASIC reset for APUs when go to S4")
+Cc: <stable+noautosel@kernel.org> # needs the previous patch
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.c | 27 ---------------------
+ drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.h |  2 --
+ drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c  | 30 ++++++++++++++++++++++--
+ 3 files changed, 28 insertions(+), 31 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.c
+index 4874ee864b80..97ab53e8c4a5 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.c
+@@ -1425,33 +1425,6 @@ static bool amdgpu_atcs_pci_probe_handle(struct pci_dev *pdev)
+ }
+ 
+ 
+-/**
+- * amdgpu_acpi_should_gpu_reset
+- *
+- * @adev: amdgpu_device_pointer
+- *
+- * returns true if should reset GPU, false if not
+- */
+-bool amdgpu_acpi_should_gpu_reset(struct amdgpu_device *adev)
+-{
+-	if ((adev->flags & AMD_IS_APU) &&
+-	    adev->gfx.imu.funcs) /* Not need to do mode2 reset for IMU enabled APUs */
+-		return false;
+-
+-	if ((adev->flags & AMD_IS_APU) &&
+-	    amdgpu_acpi_is_s3_active(adev))
+-		return false;
+-
+-	if (amdgpu_sriov_vf(adev))
+-		return false;
+-
+-#if IS_ENABLED(CONFIG_SUSPEND)
+-	return pm_suspend_target_state != PM_SUSPEND_TO_IDLE;
+-#else
+-	return true;
+-#endif
+-}
+-
+ #ifdef HAVE_ACPI_SRAT_GENERIC_AFFINITY
+ static bool amdgpu_acpi_srat_pci_handle_match(struct pci_dev *pdev,
+ 					      struct acpi_srat_generic_affinity *gi)
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.h b/drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.h
+index 624faf738963..bf89f630eccd 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.h
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.h
+@@ -101,7 +101,6 @@ int amdgpu_acpi_get_mem_info(struct amdgpu_device *adev, int xcc_id,
+ 			     struct amdgpu_numa_info *numa_info);
+ 
+ void amdgpu_acpi_get_backlight_caps(struct amdgpu_dm_backlight_caps *caps);
+-bool amdgpu_acpi_should_gpu_reset(struct amdgpu_device *adev);
+ int amdgpu_acpi_find_gpu_memory_in_srat(struct amdgpu_device *adev,
+ 					uint64_t *base_addr, uint64_t *length);
+ void amdgpu_acpi_detect(void);
+@@ -125,7 +124,6 @@ static inline int amdgpu_acpi_find_gpu_memory_in_srat(struct amdgpu_device *adev
+ 	return -EINVAL;
+ }
+ static inline void amdgpu_acpi_fini(struct amdgpu_device *adev) { }
+-static inline bool amdgpu_acpi_should_gpu_reset(struct amdgpu_device *adev) { return false; }
+ static inline void amdgpu_acpi_detect(void) { }
+ static inline void amdgpu_acpi_release(void) { }
+ static inline bool amdgpu_acpi_is_power_shift_control_supported(void) { return false; }
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+index 5e64119ac739..ebe0de403af5 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+@@ -2709,6 +2709,32 @@ static int amdgpu_pmops_suspend(struct device *dev)
+ 	return amdgpu_device_suspend(drm_dev, true);
+ }
+ 
++/**
++ * amdgpu_should_gpu_reset - decide whether to reset the GPU after suspending it
++ * @adev: amdgpu_device pointer
++ *
++ * Return: true if the GPU should be reset, false if not.
++ */
++static bool amdgpu_should_gpu_reset(struct amdgpu_device *adev)
++{
++	if ((adev->flags & AMD_IS_APU) &&
++	    adev->gfx.imu.funcs) /* Not need to do mode2 reset for IMU enabled APUs */
++		return false;
++
++	if ((adev->flags & AMD_IS_APU) &&
++	    amdgpu_acpi_is_s3_active(adev))
++		return false;
++
++	if (amdgpu_sriov_vf(adev))
++		return false;
++
++#if IS_ENABLED(CONFIG_SUSPEND)
++	return pm_suspend_target_state != PM_SUSPEND_TO_IDLE;
++#else
++	return true;
++#endif
++}
++
+ static int amdgpu_pmops_suspend_noirq(struct device *dev)
+ {
+ 	struct drm_device *drm_dev = dev_get_drvdata(dev);
+@@ -2730,7 +2756,7 @@ static int amdgpu_pmops_suspend_noirq(struct device *dev)
+ 	if (!adev->in_s0ix && !adev->in_s3)
+ 		return 0;
+ 
+-	if (amdgpu_acpi_should_gpu_reset(adev)) {
++	if (amdgpu_should_gpu_reset(adev)) {
+ 		amdgpu_device_lock_reset_domain(adev->reset_domain);
+ 		r = amdgpu_asic_reset(adev);
+ 		amdgpu_device_unlock_reset_domain(adev->reset_domain);
+@@ -2771,7 +2797,7 @@ static int amdgpu_pmops_freeze(struct device *dev)
+ 	if (r)
+ 		return r;
+ 
+-	if (amdgpu_acpi_should_gpu_reset(adev)) {
++	if (amdgpu_should_gpu_reset(adev)) {
+ 		amdgpu_device_lock_reset_domain(adev->reset_domain);
+ 		r = amdgpu_asic_reset(adev);
+ 		amdgpu_device_unlock_reset_domain(adev->reset_domain);
+-- 
+2.98.0
+

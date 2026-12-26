@@ -1,0 +1,695 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 19 Dec 2026 13:53:02 +1100
+Subject: [PATCH] WIP powernv hibernation: port to powerpc/next + swsusp series
+
+Work in progress, not for posting.
+---
+ arch/powerpc/include/asm/xive.h           |  2 +
+ arch/powerpc/kernel/prom.c                |  9 ++-
+ arch/powerpc/kernel/setup-common.c        |  7 +++
+ arch/powerpc/kernel/swsusp.c              | 60 ++++++++++++++++++
+ arch/powerpc/kernel/swsusp_64.c           | 33 ++++++++++
+ arch/powerpc/kernel/swsusp_asm64.S        |  9 ++-
+ arch/powerpc/kernel/time.c                |  2 +-
+ arch/powerpc/platforms/powernv/pci-ioda.c | 77 +++++++++++++++++++++++
+ arch/powerpc/platforms/powernv/smp.c      | 53 ++++++++++++++++
+ arch/powerpc/sysdev/xive/common.c         | 69 ++++++++++++++++++++
+ arch/powerpc/sysdev/xive/native.c         | 51 +++++++++++----
+ arch/powerpc/sysdev/xive/xive-internal.h  |  1 +
+ 12 files changed, 358 insertions(+), 15 deletions(-)
+
+diff --git a/arch/powerpc/include/asm/xive.h b/arch/powerpc/include/asm/xive.h
+index 4e3e3358993c..17a7103f5c38 100644
+--- a/arch/powerpc/include/asm/xive.h
++++ b/arch/powerpc/include/asm/xive.h
+@@ -97,6 +97,7 @@ void xive_smp_setup_cpu(void);
+ void xive_smp_disable_cpu(void);
+ void xive_teardown_cpu(void);
+ void xive_shutdown(void);
++void xive_hibernate_resume(void);
+ void xive_flush_interrupt(void);
+ 
+ /* xmon hook */
+@@ -158,6 +159,7 @@ static inline int  xive_smp_prepare_cpu(unsigned int cpu) { return -EINVAL; }
+ static inline void xive_smp_setup_cpu(void) { }
+ static inline void xive_smp_disable_cpu(void) { }
+ static inline void xive_shutdown(void) { }
++static inline void xive_hibernate_resume(void) { }
+ static inline void xive_flush_interrupt(void) { }
+ 
+ static inline u32 xive_native_alloc_vp_block(u32 max_vcpus) { return XIVE_INVALID_VP; }
+diff --git a/arch/powerpc/kernel/prom.c b/arch/powerpc/kernel/prom.c
+index d218c8cc1f73..0c2115e889c5 100644
+--- a/arch/powerpc/kernel/prom.c
++++ b/arch/powerpc/kernel/prom.c
+@@ -126,7 +126,14 @@ static void __init move_device_tree(void)
+ 
+ 	if ((memory_limit && (start + size) > PHYSICAL_START + memory_limit) ||
+ 	    !memblock_is_memory(start + size - 1) ||
+-	    overlaps_crashkernel(start, size) || overlaps_initrd(start, size)) {
++	    overlaps_crashkernel(start, size) || overlaps_initrd(start, size) ||
++	    /*
++	     * The device tree as the firmware hands it over lies in the
++	     * firmware's memory, which a hibernation image leaves out, and it
++	     * is rebuilt on every boot. The kernel keeps pointers into it, so
++	     * take a copy that goes into the image.
++	     */
++	    IS_ENABLED(CONFIG_HIBERNATION)) {
+ 		p = memblock_alloc_raw(size, PAGE_SIZE);
+ 		if (!p)
+ 			panic("Failed to allocate %lu bytes to move device tree\n",
+diff --git a/arch/powerpc/kernel/setup-common.c b/arch/powerpc/kernel/setup-common.c
+index 4afaba19b586..228b9716e297 100644
+--- a/arch/powerpc/kernel/setup-common.c
++++ b/arch/powerpc/kernel/setup-common.c
+@@ -914,6 +914,10 @@ static void __init smp_setup_pacas(void)
+  * Called into from start_kernel this initializes memblock, which is used
+  * to manage page allocation until mem_init is called.
+  */
++#ifdef CONFIG_HIBERNATION
++void swsusp_nosave_firmware_memory(void);
++#endif
++
+ void __init setup_arch(char **cmdline_p)
+ {
+ 	kasan_init();
+@@ -925,6 +929,9 @@ void __init setup_arch(char **cmdline_p)
+ 
+ 	/* Unflatten the device-tree passed by prom_init or kexec */
+ 	unflatten_device_tree();
++#ifdef CONFIG_HIBERNATION
++	swsusp_nosave_firmware_memory();
++#endif
+ 
+ 	/*
+ 	 * Initialize cache line/block info from device-tree (on ppc64) or
+diff --git a/arch/powerpc/kernel/swsusp.c b/arch/powerpc/kernel/swsusp.c
+index 41dcb2175299..a67157b014fc 100644
+--- a/arch/powerpc/kernel/swsusp.c
++++ b/arch/powerpc/kernel/swsusp.c
+@@ -7,12 +7,25 @@
+ 
+ #include <linux/sched.h>
+ #include <linux/suspend.h>
++#include <linux/init.h>
++#include <linux/of.h>
++#include <linux/pfn.h>
++#include <linux/printk.h>
++#include <asm/time.h>
+ #include <asm/current.h>
+ #include <asm/mmu_context.h>
+ #include <asm/switch_to.h>
++#include <asm/mmu.h>
++#include <asm/reg.h>
++#include <asm/firmware.h>
++#include <asm/ultravisor.h>
++
++static u64 hibernate_saved_tb;
+ 
+ void save_processor_state(void)
+ {
++	hibernate_saved_tb = get_tb();
++
+ 	/*
+ 	 * flush out all the special registers so we don't need
+ 	 * to save them in the snapshot
+@@ -27,7 +40,54 @@ void save_processor_state(void)
+ 
+ void restore_processor_state(void)
+ {
++#ifdef CONFIG_PPC64
++	hibernate_resume_timebase(hibernate_saved_tb);
++#endif
+ #ifdef CONFIG_PPC32
+ 	switch_mmu_context(current->active_mm, current->active_mm, NULL);
+ #endif
++#ifdef CONFIG_PPC_BOOK3S_64
++	/*
++	 * The boot kernel left its own values in the registers that select
++	 * the page tables. Point them back at the tables of this kernel.
++	 */
++	if (radix_enabled()) {
++		if (!firmware_has_feature(FW_FEATURE_LPAR))
++			set_ptcr_when_no_uv(__pa(partition_tb) |
++					    (PATB_SIZE_SHIFT - 12));
++		mtspr(SPRN_PID, current->active_mm->context.id);
++		isync();
++	}
++#endif
++}
++
++/*
++ * Memory the firmware keeps for itself is mapped by the kernel, so the
++ * snapshot would include it, and a resume would put a stale copy of the
++ * firmware's own data back underneath the running firmware. Leave those
++ * ranges out of the image.
++ */
++void __init swsusp_nosave_firmware_memory(void);
++void __init swsusp_nosave_firmware_memory(void)
++{
++	struct device_node *root;
++	const __be64 *ranges;
++	int len, i;
++
++	root = of_find_node_by_path("/");
++	if (!root)
++		return;
++
++	ranges = of_get_property(root, "reserved-ranges", &len);
++	for (i = 0; ranges && i + 1 < len / (int)sizeof(*ranges); i += 2) {
++		u64 base = be64_to_cpu(ranges[i]);
++		u64 size = be64_to_cpu(ranges[i + 1]);
++
++		if (!size)
++			continue;
++		pr_info("hibernation: not saving firmware memory %#llx-%#llx\n",
++			base, base + size - 1);
++		register_nosave_region(PFN_DOWN(base), PFN_UP(base + size));
++	}
++	of_node_put(root);
+ }
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index 7124d8215521..de177698219c 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -15,12 +15,22 @@
+ #include <asm/tlbflush.h>
+ #include <asm/interrupt.h>
+ #include <asm/time.h>
++#include <asm/firmware.h>
++#include <asm/xive.h>
++#include <asm/hw_irq.h>
++#include <asm/paca.h>
++#include <asm/reg.h>
++#include <linux/cpumask.h>
++#include <linux/smp.h>
+ 
+ void do_after_copyback(u64 saved_tb);
+ 
+ /* @saved_tb: the timebase when the image was taken */
+ void do_after_copyback(u64 saved_tb)
+ {
++	/* swsusp_arch_resume() left MSR[EE] off; tell the lazy interrupt code */
++	hard_irq_disable();
++
+ 	/*
+ 	 * SRR0/1 are not part of the image: they hold what the kernel that
+ 	 * loaded it left there.
+@@ -39,8 +49,31 @@ void do_after_copyback(u64 saved_tb)
+ 	} else {
+ 		slb_flush_and_restore_bolted();
+ 	}
++#endif
++#ifdef CONFIG_PPC_BOOK3S_64
++	/* The registers that locate the PACA still hold the loading kernel's */
++	mtspr(SPRN_SPRG_PACA, (unsigned long)local_paca);
++	if (cpu_has_feature(CPU_FTR_HVMODE))
++		mtspr(SPRN_SPRG_HPACA, (unsigned long)local_paca);
++#endif
++#ifdef CONFIG_PPC_POWERNV
++	/*
++	 * The loading kernel gave the other CPUs back to the firmware. Have
++	 * them started afresh instead of woken from a sleep they are not in.
++	 */
++	if (firmware_has_feature(FW_FEATURE_OPAL)) {
++		int cpu;
++
++		for_each_possible_cpu(cpu)
++			if (cpu != smp_processor_id())
++				paca_ptrs[cpu]->cpu_start = 0;
++	}
+ #endif
+ 	hibernate_resume_timebase(saved_tb);
++#ifdef CONFIG_PPC_XIVE
++	if (xive_enabled())
++		xive_hibernate_resume();
++#endif
+ 	iommu_restore();
+ 	touch_nmi_watchdog();
+ 	mb();
+diff --git a/arch/powerpc/kernel/swsusp_asm64.S b/arch/powerpc/kernel/swsusp_asm64.S
+index 94b5abdafc97..8d085dd853cd 100644
+--- a/arch/powerpc/kernel/swsusp_asm64.S
++++ b/arch/powerpc/kernel/swsusp_asm64.S
+@@ -271,7 +271,7 @@ BEGIN_FW_FTR_SECTION
+ 	mttbu	r2
+ 	/* set tb lower */
+ 	mttbl	r1
+-END_FW_FTR_SECTION_IFCLR(FW_FEATURE_LPAR)
++END_FW_FTR_SECTION_IFCLR(FW_FEATURE_LPAR | FW_FEATURE_OPAL)
+ 
+ 	/* restore registers */
+ 	RESTORE_REGISTER(r1)
+@@ -300,6 +300,13 @@ END_FW_FTR_SECTION_IFCLR(FW_FEATURE_LPAR)
+ #ifdef CONFIG_PPC_BOOK3S_64
+ 	/* can't use RESTORE_SPECIAL(MSR) */
+ 	ld	r0, SL_MSR(r11)
++	/*
++	 * Keep interrupts off: the registers that locate the PACA are not
++	 * right until do_after_copyback() has run.
++	 */
++	li	r3, 0
++	ori	r3, r3, MSR_EE@l
++	andc	r0, r0, r3
+ 	mtmsrd	r0, 0
+ BEGIN_FW_FTR_SECTION
+ 	RESTORE_SPECIAL(SDR1)
+diff --git a/arch/powerpc/kernel/time.c b/arch/powerpc/kernel/time.c
+index ff7ff16bdd56..b657f7070c71 100644
+--- a/arch/powerpc/kernel/time.c
++++ b/arch/powerpc/kernel/time.c
+@@ -695,7 +695,7 @@ notrace unsigned long long sched_clock(void)
+  */
+ void hibernate_resume_timebase(u64 saved_tb)
+ {
+-	if (!firmware_has_feature(FW_FEATURE_LPAR))
++	if (!firmware_has_feature(FW_FEATURE_LPAR | FW_FEATURE_OPAL))
+ 		return;
+ 
+ 	boot_tb += get_tb() - saved_tb;
+diff --git a/arch/powerpc/platforms/powernv/pci-ioda.c b/arch/powerpc/platforms/powernv/pci-ioda.c
+index 728a5610d167..8963fcc92127 100644
+--- a/arch/powerpc/platforms/powernv/pci-ioda.c
++++ b/arch/powerpc/platforms/powernv/pci-ioda.c
+@@ -2409,6 +2409,80 @@ static void pnv_pci_release_device(struct pci_dev *pdev)
+ 		pnv_ioda_release_pe(pe);
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * Called in the restored kernel after a resume from hibernation. The host
++ * bridges are set up as the boot kernel left them: its translation tables,
++ * and only the interrupts of the devices it had drivers for. Describe this
++ * kernel's device groups, tables and interrupts to the firmware again.
++ */
++static void pnv_pci_ioda_hibernate_restore(void)
++{
++	struct pci_controller *hose;
++	struct pnv_ioda_pe *pe;
++	struct pnv_phb *phb;
++	unsigned int irq;
++	int64_t rc;
++	int i;
++
++	list_for_each_entry(hose, &hose_list, list_node) {
++		phb = hose->private_data;
++		if (phb->type != PNV_PHB_IODA2)
++			continue;
++
++		list_for_each_entry(pe, &phb->ioda.pe_list, list) {
++			for (i = 0; i < IOMMU_TABLE_GROUP_MAX_TABLES; i++) {
++				struct iommu_table *tbl = pe->table_group.tables[i];
++				unsigned long size;
++
++				if (!tbl)
++					continue;
++				size = tbl->it_indirect_levels ?
++					tbl->it_level_size : tbl->it_size;
++				rc = opal_pci_map_pe_dma_window(phb->opal_id,
++						pe->pe_number,
++						(pe->pe_number << 1) + i,
++						tbl->it_indirect_levels + 1,
++						__pa(tbl->it_base),
++						size << 3,
++						IOMMU_PAGE_SIZE(tbl));
++				if (rc)
++					pe_err(pe, "Failed to restore TCE table %d, err %lld\n",
++					       i, rc);
++			}
++			pnv_pci_ioda2_tce_invalidate_pe(pe);
++			if (pe->tce_bypass_enabled)
++				pnv_pci_ioda2_set_bypass(pe, true);
++		}
++	}
++
++	/* Which device group each MSI belongs to */
++	for_each_active_irq(irq) {
++		struct msi_desc *desc = irq_get_msi_desc(irq);
++		struct irq_data *d;
++		struct pci_dev *pdev;
++
++		if (!desc || !dev_is_pci(desc->dev))
++			continue;
++		pdev = msi_desc_to_pci_dev(desc);
++		hose = pci_bus_to_host(pdev->bus);
++		phb = hose->private_data;
++		pe = pnv_ioda_get_pe(pdev);
++		if (!pe)
++			continue;
++		for (d = irq_get_irq_data(irq); d && d->parent_data; d = d->parent_data)
++			;
++		if (!d)
++			continue;
++		rc = opal_pci_set_xive_pe(phb->opal_id, pe->pe_number,
++					  d->hwirq - phb->msi_base);
++		if (rc)
++			pe_err(pe, "Failed to restore MSI %ld, err %lld\n",
++			       d->hwirq - phb->msi_base, rc);
++	}
++}
++#endif
++
+ static void pnv_pci_ioda_shutdown(struct pci_controller *hose)
+ {
+ 	struct pnv_phb *phb = hose->private_data;
+@@ -2637,6 +2711,9 @@ static void __init pnv_pci_init_ioda_phb(struct device_node *np,
+ 	}
+ 
+ 	INIT_LIST_HEAD(&phb->ioda.pe_list);
++#ifdef CONFIG_HIBERNATION
++	ppc_md.iommu_restore = pnv_pci_ioda_hibernate_restore;
++#endif
+ 	mutex_init(&phb->ioda.pe_list_mutex);
+ 
+ #if 0 /* We should really do that ... */
+diff --git a/arch/powerpc/platforms/powernv/smp.c b/arch/powerpc/platforms/powernv/smp.c
+index b1201dbafcaf..0e3279d88530 100644
+--- a/arch/powerpc/platforms/powernv/smp.c
++++ b/arch/powerpc/platforms/powernv/smp.c
+@@ -15,6 +15,7 @@
+ #include <linux/init.h>
+ #include <linux/spinlock.h>
+ #include <linux/cpu.h>
++#include <linux/suspend.h>
+ 
+ #include <asm/irq.h>
+ #include <asm/smp.h>
+@@ -164,6 +165,48 @@ static void pnv_flush_interrupts(void)
+ 	}
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * Set while the secondary CPUs are being taken down to resume from a
++ * hibernation image. A CPU that goes offline in the usual way stays asleep
++ * on this kernel's stack, and the image is about to replace that stack. So
++ * give such CPUs back to the firmware; the restored kernel starts them
++ * afresh, as on a first boot.
++ */
++static bool pnv_hibernate_return_cpus;
++
++int hibernate_resume_nonboot_cpu_disable(void)
++{
++	int cpu, ret, tries;
++	uint8_t status;
++
++	if (!firmware_has_feature(FW_FEATURE_OPAL))
++		return suspend_disable_secondary_cpus();
++
++	pnv_hibernate_return_cpus = true;
++	ret = suspend_disable_secondary_cpus();
++	pnv_hibernate_return_cpus = false;
++	if (ret)
++		return ret;
++
++	for_each_present_cpu(cpu) {
++		if (cpu_online(cpu))
++			continue;
++		/* Wait for it to arrive in the firmware. */
++		for (tries = 0; tries < 1000; tries++) {
++			if (opal_query_cpu_status(get_hard_smp_processor_id(cpu),
++						  &status) != OPAL_SUCCESS ||
++			    status != OPAL_THREAD_STARTED)
++				break;
++			mdelay(1);
++		}
++		/* Should the resume fail, this kernel must start it afresh too. */
++		paca_ptrs[cpu]->cpu_start = 0;
++	}
++	return 0;
++}
++#endif
++
+ static void pnv_cpu_offline_self(void)
+ {
+ 	unsigned long srr1, unexpected_mask, wmask;
+@@ -194,6 +237,16 @@ static void pnv_cpu_offline_self(void)
+ 	if (generic_check_cpu_restart(cpu))
+ 		goto out;
+ 
++#ifdef CONFIG_HIBERNATION
++	if (pnv_hibernate_return_cpus) {
++		/* Nothing of this CPU's may be pending once it is gone */
++		mb();
++		opal_return_cpu();
++		for (;;)
++			;
++	}
++#endif
++
+ 	unexpected_mask = ~(PACA_IRQ_DEC | PACA_IRQ_HMI | PACA_IRQ_HARD_DIS);
+ 	if (local_paca->irq_happened & unexpected_mask) {
+ 		if (local_paca->irq_happened & PACA_IRQ_EE)
+diff --git a/arch/powerpc/sysdev/xive/common.c b/arch/powerpc/sysdev/xive/common.c
+index ed3d3e26c136..879764cf5374 100644
+--- a/arch/powerpc/sysdev/xive/common.c
++++ b/arch/powerpc/sysdev/xive/common.c
+@@ -1659,6 +1659,75 @@ noinstr void xive_teardown_cpu(void)
+ 	xive_cleanup_cpu_queues(cpu, xc);
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * Called in the restored kernel, on the CPU it resumes on, with interrupts
++ * off. The interrupt controller is still set up as the boot kernel left it,
++ * with event queues at addresses that now hold other things. Tell the
++ * firmware about this kernel's queues and interrupt routes again.
++ */
++void xive_hibernate_resume(void)
++{
++	struct xive_cpu *xc;
++	unsigned int cpu, irq;
++
++	/* Event queues of every CPU that has one */
++	for_each_possible_cpu(cpu) {
++		xc = per_cpu(xive_cpu, cpu);
++		if (!xc || !xc->queue[xive_irq_priority].qpage)
++			continue;
++		if (xive_ops->resume_queue &&
++		    xive_ops->resume_queue(cpu, xc, xive_irq_priority))
++			pr_err("Failed to restore the queue of CPU %d\n", cpu);
++	}
++
++	/* This CPU: thread context and priority */
++	xive_setup_cpu();
++
++#ifdef CONFIG_SMP
++	/* Inter-processor interrupts */
++	for_each_possible_cpu(cpu) {
++		xc = per_cpu(xive_cpu, cpu);
++		if (!xc || xc->hw_ipi == XIVE_BAD_IRQ)
++			continue;
++		if (xive_ops->configure_irq(xc->hw_ipi,
++					    get_hard_smp_processor_id(cpu),
++					    xive_irq_priority,
++					    xive_ipi_cpu_to_irq(cpu)))
++			pr_err("Failed to restore the IPI of CPU %d\n", cpu);
++		xc->ipi_data.saved_p = false;
++		xc->ipi_data.stale_p = false;
++		xive_esb_read(&xc->ipi_data, XIVE_ESB_SET_PQ_00);
++	}
++#endif
++
++	/* Device interrupts */
++	for_each_active_irq(irq) {
++		struct irq_data *d;
++
++		for (d = irq_get_irq_data(irq); d; d = d->parent_data) {
++			struct xive_irq_data *xd;
++
++			if (d->chip != &xive_irq_chip)
++				continue;
++			xd = irq_data_get_irq_chip_data(d);
++			if (!xd)
++				break;
++			if (xd->target != XIVE_INVALID_TARGET &&
++			    xive_ops->configure_irq(irqd_to_hwirq(d),
++					get_hard_smp_processor_id(xd->target),
++					xive_irq_priority, d->irq))
++				pr_err("Failed to restore the route of irq %d\n", irq);
++			xd->saved_p = false;
++			xd->stale_p = false;
++			xive_esb_read(xd, irqd_irq_masked(d) ?
++				      XIVE_ESB_SET_PQ_01 : XIVE_ESB_SET_PQ_00);
++			break;
++		}
++	}
++}
++#endif /* CONFIG_HIBERNATION */
++
+ void xive_shutdown(void)
+ {
+ 	xive_ops->shutdown();
+diff --git a/arch/powerpc/sysdev/xive/native.c b/arch/powerpc/sysdev/xive/native.c
+index a0934b516933..99041348b6c0 100644
+--- a/arch/powerpc/sysdev/xive/native.c
++++ b/arch/powerpc/sysdev/xive/native.c
+@@ -43,6 +43,18 @@ static struct kmem_cache *xive_provision_cache;
+ static bool xive_has_single_esc;
+ bool xive_has_save_restore;
+ 
++/*
++ * The firmware may ask for a call to be repeated. Most callers can sleep
++ * meanwhile; the resume from hibernation runs with interrupts off and cannot.
++ */
++static void xive_native_busy_delay(void)
++{
++	if (irqs_disabled())
++		mdelay(OPAL_BUSY_DELAY_MS);
++	else
++		msleep(OPAL_BUSY_DELAY_MS);
++}
++
+ int xive_native_populate_irq_data(u32 hw_irq, struct xive_irq_data *data)
+ {
+ 	__be64 flags, eoi_page, trig_page;
+@@ -104,7 +116,7 @@ int xive_native_configure_irq(u32 hw_irq, u32 target, u8 prio, u32 sw_irq)
+ 		rc = opal_xive_set_irq_config(hw_irq, target, prio, sw_irq);
+ 		if (rc != OPAL_BUSY)
+ 			break;
+-		msleep(OPAL_BUSY_DELAY_MS);
++		xive_native_busy_delay();
+ 	}
+ 	return rc == 0 ? 0 : -ENXIO;
+ }
+@@ -174,7 +186,7 @@ int xive_native_configure_queue(u32 vp_id, struct xive_q *q, u8 prio,
+ 		rc = opal_xive_set_queue_info(vp_id, prio, qpage_phys, order, flags);
+ 		if (rc != OPAL_BUSY)
+ 			break;
+-		msleep(OPAL_BUSY_DELAY_MS);
++		xive_native_busy_delay();
+ 	}
+ 	if (rc) {
+ 		vp_err(vp_id, "Failed to set queue %d info: %lld\n", prio, rc);
+@@ -201,7 +213,7 @@ static void __xive_native_disable_queue(u32 vp_id, struct xive_q *q, u8 prio)
+ 		rc = opal_xive_set_queue_info(vp_id, prio, 0, 0, 0);
+ 		if (rc != OPAL_BUSY)
+ 			break;
+-		msleep(OPAL_BUSY_DELAY_MS);
++		xive_native_busy_delay();
+ 	}
+ 	if (rc)
+ 		vp_err(vp_id, "Failed to disable queue %d : %lld\n", prio, rc);
+@@ -226,6 +238,20 @@ static int xive_native_setup_queue(unsigned int cpu, struct xive_cpu *xc, u8 pri
+ 					   q, prio, qpage, xive_queue_shift, false);
+ }
+ 
++/*
++ * After a resume from hibernation the firmware knows nothing of the queue
++ * this kernel was using. Register the same page with it again, emptied.
++ */
++static int xive_native_resume_queue(unsigned int cpu, struct xive_cpu *xc, u8 prio)
++{
++	struct xive_q *q = &xc->queue[prio];
++	__be32 *qpage = q->qpage;
++
++	memset(qpage, 0, 1 << xive_queue_shift);
++	return xive_native_configure_queue(get_hard_smp_processor_id(cpu),
++					   q, prio, qpage, xive_queue_shift, false);
++}
++
+ static void xive_native_cleanup_queue(unsigned int cpu, struct xive_cpu *xc, u8 prio)
+ {
+ 	struct xive_q *q = &xc->queue[prio];
+@@ -266,7 +292,7 @@ static int xive_native_get_ipi(unsigned int cpu, struct xive_cpu *xc)
+ 	for (;;) {
+ 		irq = opal_xive_allocate_irq(xc->chip_id);
+ 		if (irq == OPAL_BUSY) {
+-			msleep(OPAL_BUSY_DELAY_MS);
++			xive_native_busy_delay();
+ 			continue;
+ 		}
+ 		if (irq < 0) {
+@@ -288,7 +314,7 @@ u32 xive_native_alloc_irq_on_chip(u32 chip_id)
+ 		rc = opal_xive_allocate_irq(chip_id);
+ 		if (rc != OPAL_BUSY)
+ 			break;
+-		msleep(OPAL_BUSY_DELAY_MS);
++		xive_native_busy_delay();
+ 	}
+ 	if (rc < 0)
+ 		return 0;
+@@ -302,7 +328,7 @@ void xive_native_free_irq(u32 irq)
+ 		s64 rc = opal_xive_free_irq(irq);
+ 		if (rc != OPAL_BUSY)
+ 			break;
+-		msleep(OPAL_BUSY_DELAY_MS);
++		xive_native_busy_delay();
+ 	}
+ }
+ EXPORT_SYMBOL_GPL(xive_native_free_irq);
+@@ -318,7 +344,7 @@ static void xive_native_put_ipi(unsigned int cpu, struct xive_cpu *xc)
+ 	for (;;) {
+ 		rc = opal_xive_free_irq(xc->hw_ipi);
+ 		if (rc == OPAL_BUSY) {
+-			msleep(OPAL_BUSY_DELAY_MS);
++			xive_native_busy_delay();
+ 			continue;
+ 		}
+ 		xc->hw_ipi = XIVE_BAD_IRQ;
+@@ -408,7 +434,7 @@ static void xive_native_setup_cpu(unsigned int cpu, struct xive_cpu *xc)
+ 		rc = opal_xive_set_vp_info(vp, OPAL_XIVE_VP_ENABLED, 0);
+ 		if (rc != OPAL_BUSY)
+ 			break;
+-		msleep(OPAL_BUSY_DELAY_MS);
++		xive_native_busy_delay();
+ 	}
+ 	if (rc) {
+ 		pr_err("Failed to enable pool VP on CPU %d\n", cpu);
+@@ -445,7 +471,7 @@ static void xive_native_teardown_cpu(unsigned int cpu, struct xive_cpu *xc)
+ 		rc = opal_xive_set_vp_info(vp, 0, 0);
+ 		if (rc != OPAL_BUSY)
+ 			break;
+-		msleep(OPAL_BUSY_DELAY_MS);
++		xive_native_busy_delay();
+ 	}
+ }
+ 
+@@ -475,6 +501,7 @@ static const struct xive_ops xive_native_ops = {
+ 	.get_irq_config		= xive_native_get_irq_config,
+ 	.setup_queue		= xive_native_setup_queue,
+ 	.cleanup_queue		= xive_native_cleanup_queue,
++	.resume_queue		= xive_native_resume_queue,
+ 	.match			= xive_native_match,
+ 	.shutdown		= xive_native_shutdown,
+ 	.update_pending		= xive_native_update_pending,
+@@ -680,7 +707,7 @@ u32 xive_native_alloc_vp_block(u32 max_vcpus)
+ 		rc = opal_xive_alloc_vp_block(order);
+ 		switch (rc) {
+ 		case OPAL_BUSY:
+-			msleep(OPAL_BUSY_DELAY_MS);
++			xive_native_busy_delay();
+ 			break;
+ 		case OPAL_XIVE_PROVISIONING:
+ 			if (!xive_native_provision_pages())
+@@ -722,7 +749,7 @@ int xive_native_enable_vp(u32 vp_id, bool single_escalation)
+ 		rc = opal_xive_set_vp_info(vp_id, flags, 0);
+ 		if (rc != OPAL_BUSY)
+ 			break;
+-		msleep(OPAL_BUSY_DELAY_MS);
++		xive_native_busy_delay();
+ 	}
+ 	if (rc)
+ 		vp_err(vp_id, "Failed to enable VP : %lld\n", rc);
+@@ -738,7 +765,7 @@ int xive_native_disable_vp(u32 vp_id)
+ 		rc = opal_xive_set_vp_info(vp_id, 0, 0);
+ 		if (rc != OPAL_BUSY)
+ 			break;
+-		msleep(OPAL_BUSY_DELAY_MS);
++		xive_native_busy_delay();
+ 	}
+ 	if (rc)
+ 		vp_err(vp_id, "Failed to disable VP : %lld\n", rc);
+diff --git a/arch/powerpc/sysdev/xive/xive-internal.h b/arch/powerpc/sysdev/xive/xive-internal.h
+index fe6d95d54af9..fb6a37c6a871 100644
+--- a/arch/powerpc/sysdev/xive/xive-internal.h
++++ b/arch/powerpc/sysdev/xive/xive-internal.h
+@@ -44,6 +44,7 @@ struct xive_ops {
+ 				  u32 *sw_irq);
+ 	int	(*setup_queue)(unsigned int cpu, struct xive_cpu *xc, u8 prio);
+ 	void	(*cleanup_queue)(unsigned int cpu, struct xive_cpu *xc, u8 prio);
++	int	(*resume_queue)(unsigned int cpu, struct xive_cpu *xc, u8 prio);
+ 	void	(*prepare_cpu)(unsigned int cpu, struct xive_cpu *xc);
+ 	void	(*setup_cpu)(unsigned int cpu, struct xive_cpu *xc);
+ 	void	(*teardown_cpu)(unsigned int cpu, struct xive_cpu *xc);

@@ -166,13 +166,13 @@ Summary: The Linux kernel
 %define specrpmversion 7.4.0
 %define specversion 7.4.0
 %define patchversion 7.4
-%define pkgrelease 301
+%define pkgrelease 302
 %define kversion 7
 %define tarfile_release 7.4
 # This is needed to do merge window version magic
 %define patchlevel 4
 # The Release tag, including the configurable %%{?dist} tag
-%define specrelease 301%{?buildid}%{?dist}
+%define specrelease 302%{?buildid}%{?dist}
 # This defines the kabi tarball version
 %define kabiversion 7.4.0
 
@@ -1143,11 +1143,83 @@ Patch1: patch-%{patchversion}-redhat.patch
 # https://lore.kernel.org/dri-devel/20261219153815.78015-1-8@tle.id.au/
 Patch100: drm-ast-0001-Do-not-use-a-slower-mode-table-entry-than-the-displa.patch
 Patch101: drm-ast-0002-Read-EDID-and-hotplug-state-from-IT66121-HDMI-transm.patch
+# drm/ast: the DVO and RAMDAC enable writes in POST have been no-ops since v6.18
+# https://lore.kernel.org/dri-devel/20261222133045.18532-1-8@tle.id.au/
+Patch102: drm-ast-0003-Fix-the-DVO-and-RAMDAC-enable-writes-in-POST.patch
 
 # powerpc/io: faster memcpy_fromio()/memcpy_toio()/memset_io(); shortens the
-# amdgpu probe on POWER9 by about 6 s. Not posted upstream yet.
+# amdgpu probe on POWER9 by about 6 s.
+# 0001 is v2 as posted:
+# https://lore.kernel.org/linuxppc-dev/20261222222905.35380-1-8@tle.id.au/
+# 0002 is carried here only; upstream it waits on the discussion of whether
+# the eieio after each read is needed for ordering.
 Patch110: powerpc-io-0001-Use-machine-word-accesses-in-the-I-O-bloc.patch
 Patch111: powerpc-io-0002-Do-not-order-every-read-in-_memcpy_fromio.patch
+
+# powerpc/swsusp: resume from hibernation in a radix pseries guest.
+# Fedora's ppc64le configuration does not enable CONFIG_HIBERNATION, so these
+# change very little in the packaged kernel.
+# 0001 https://lore.kernel.org/linuxppc-dev/20261218063301.42146-1-8@tle.id.au/
+# 0002 https://lore.kernel.org/linuxppc-dev/20261219015821.56939-1-8@tle.id.au/
+# 0003-0008 https://lore.kernel.org/linuxppc-dev/20261222230445.35663-1-8@tle.id.au/
+Patch120: powerpc-swsusp-0001-Load-restore_pblist-through-the-right-register.patch
+Patch121: powerpc-swsusp-0002-Unregister-the-DTL-before-the-VPA-on-CPU-offline.patch
+Patch122: powerpc-swsusp-0003-Don-t-run-hash-MMU-flushes-on-resume-under-radix.patch
+Patch123: powerpc-swsusp-0004-Restore-PID-on-resume-under-radix.patch
+Patch124: powerpc-swsusp-0005-Touch-the-hard-lockup-watchdog-on-resume.patch
+Patch125: powerpc-swsusp-0006-Copy-the-image-back-in-real-mode-under-radix.patch
+Patch126: powerpc-swsusp-0007-Unregister-the-boot-CPU-s-DTL-across-hibernation.patch
+Patch127: powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
+
+# driver core: devices are not resumed if the deferred probe timeout expires
+# during a system sleep transition
+# https://lore.kernel.org/driver-core/20261223082558.39991-1-8@tle.id.au/
+Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-blocked.patch
+
+# PowerNV hibernation, work in progress. Kept here as a backup and NOT applied.
+# Goes on top of the powerpc/swsusp patches above. It works in QEMU powernv9.
+# On a Blackbird (2026-12-24, 32 threads, v7.4 with these patches and the
+# driver core fix) 15 in-place test_resume cycles and two hibernate, power off
+# and resume cycles passed, under these conditions:
+#  - amdgpu not loaded, text console only (see the drm/amdgpu patches below)
+#  - usb-storage unloaded (a monitor's USB disk blocks the freeze)
+#  - kfence.sample_interval=0 (the snapshot reads KFENCE guard pages)
+#  - pcie_aspm.policy=performance: the PHB of an add-in card carrying the NVMe
+#    root disk fenced in about one in twelve device freezes with ASPM on, and
+#    still once in about seventy with it off. A fence during the freeze is not
+#    recovered: the root disk is removed and the machine panics.
+# One boot of this kernel through Petitboot failed silently and is unexplained.
+Patch130: powernv-hibernation-wip-0001-port-to-powerpc-next-and-the-swsusp-series.patch
+Patch131: powernv-hibernation-wip-0002-return-CPUs-to-firmware-the-way-kexec-does.patch
+Patch132: powernv-hibernation-wip-0003-fixes-from-the-second-review.patch
+
+# drm/amdgpu: reset the GPU at hibernation freeze on kernels without ACPI.
+# Kept here as a backup and NOT applied: it only matters together with the
+# PowerNV hibernation patches above. Without these two a Radeon RX 6600 XT
+# fails the driver's restore (SMU: No response) and drops off the bus. With
+# them, on the same Blackbird (2026-12-24), five devices-level dry runs and
+# one hibernate, power off and resume cycle passed with the display back.
+# Posted to amd-gfx on 2026-12-25:
+# Message-ID <20261225110847.37243-1-8@tle.id.au>
+# Patch 1 is the file as sent. Patch 2 has the same code with its commit
+# message corrected after review (origin of the helper, Fixes: with
+# stable+noautosel); that is the v2 file, which has not been sent yet.
+# Patch 2 must not be applied without patch 1.
+Patch133: drm-amdgpu-0001-Skip-the-noirq-reset-when-the-device-was-not-suspended.patch
+Patch134: drm-amdgpu-0002-Make-the-freeze-time-reset-decision-independent-of-ACPI.patch
+
+# PM: hibernate: resume devices when the image cannot be saved. Since v6.17
+# amdgpu leaves the GPU suspended once the image has been created; if the
+# image write then fails (swap too small, for one) nothing resumes it and a
+# desktop session loses the card. Kept here as a backup and NOT applied.
+# Posted as an RFC to linux-pm on 2026-12-25:
+# Message-ID <20261225001229.42119-1-8@tle.id.au>
+# Withdrawn in that thread the same day: the pass breaks drivers that
+# resume in ->restore_early() or that already resumed in ->thaw(). Do not
+# apply it; a different fix is to follow.
+# On the same Blackbird, with the patches above, a GNOME session on the
+# Radeon survived a forced write failure. Not tested on any ACPI machine.
+Patch135: pm-hibernate-0001-Resume-devices-when-the-image-cannot-be-saved.patch
 
 # empty final patch to facilitate testing of kernel patches
 Patch999999: linux-kernel-test.patch
@@ -2006,9 +2078,24 @@ ApplyOptionalPatch patch-%{patchversion}-redhat.patch
 
 ApplyPatch drm-ast-0001-Do-not-use-a-slower-mode-table-entry-than-the-displa.patch
 ApplyPatch drm-ast-0002-Read-EDID-and-hotplug-state-from-IT66121-HDMI-transm.patch
+ApplyPatch drm-ast-0003-Fix-the-DVO-and-RAMDAC-enable-writes-in-POST.patch
 
 ApplyPatch powerpc-io-0001-Use-machine-word-accesses-in-the-I-O-bloc.patch
 ApplyPatch powerpc-io-0002-Do-not-order-every-read-in-_memcpy_fromio.patch
+
+ApplyPatch powerpc-swsusp-0001-Load-restore_pblist-through-the-right-register.patch
+ApplyPatch powerpc-swsusp-0002-Unregister-the-DTL-before-the-VPA-on-CPU-offline.patch
+ApplyPatch powerpc-swsusp-0003-Don-t-run-hash-MMU-flushes-on-resume-under-radix.patch
+ApplyPatch powerpc-swsusp-0004-Restore-PID-on-resume-under-radix.patch
+ApplyPatch powerpc-swsusp-0005-Touch-the-hard-lockup-watchdog-on-resume.patch
+ApplyPatch powerpc-swsusp-0006-Copy-the-image-back-in-real-mode-under-radix.patch
+ApplyPatch powerpc-swsusp-0007-Unregister-the-boot-CPU-s-DTL-across-hibernation.patch
+ApplyPatch powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
+
+ApplyPatch driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-blocked.patch
+
+# The powernv-hibernation-wip, drm-amdgpu and pm-hibernate patches are
+# deliberately not applied.
 
 ApplyOptionalPatch linux-kernel-test.patch
 
@@ -4593,6 +4680,23 @@ fi\
 #
 #
 %changelog
+* Wed Dec 23 2026 Trung Lê <8@tle.id.au> [7.4.0-302]
+- drm/ast: Fix the DVO and RAMDAC enable writes in POST (Trung Lê)
+- powerpc/io: Use machine word accesses in the I/O block operations, v2 (Trung Lê)
+- powerpc/io: Do not order every read in _memcpy_fromio(), rebased (Trung Lê)
+- powerpc/swsusp: Load restore_pblist through the right register (Trung Lê)
+- powerpc/pseries: Unregister the DTL before the VPA on CPU offline (Trung Lê)
+- powerpc/swsusp: Don't run hash MMU flushes on resume under radix (Trung Lê)
+- powerpc/swsusp: Restore PID on resume under radix (Trung Lê)
+- powerpc/swsusp: Touch the hard lockup watchdog on resume (Trung Lê)
+- powerpc/swsusp: Copy the image back in real mode under radix (Trung Lê)
+- powerpc/pseries: Unregister the boot CPU's DTL across hibernation (Trung Lê)
+- powerpc/swsusp: Don't restore the timebase in an LPAR (Trung Lê)
+- driver core: Don't reorder deferred devices while probing is blocked (Trung Lê)
+- PowerNV hibernation work in progress added as patch files, not applied (Trung Lê)
+- drm/amdgpu hibernation reset fixes added as patch files, not applied (Trung Lê)
+- PM: hibernate RFC for a failed image write added as a patch file, not applied (Trung Lê)
+
 * Tue Dec 22 2026 Trung Lê <8@tle.id.au> [7.4.0-301]
 - powerpc/io: Use machine word accesses in the I/O block operations (Trung Lê)
 - powerpc/io: Do not order every read in _memcpy_fromio() (Trung Lê)
