@@ -1,8 +1,11 @@
 From 118606f73583232457c3dade12eb1e3092c10088 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Sat, 26 Dec 2026 19:22:50 +1100
-Subject: [PATCH 2/2] drm/amdgpu: Make the freeze-time reset decision
+Subject: [PATCH v2 2/2] drm/amdgpu: Make the freeze-time reset decision
  independent of ACPI
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 amdgpu_pmops_freeze() suspends the device and then resets it if
 amdgpu_acpi_should_gpu_reset() returns true. Without CONFIG_ACPI that
@@ -77,6 +80,7 @@ Xen, or any GPU other than Navi 23.
 
 Fixes: b589626674de ("drm/amdgpu: skip ASIC reset for APUs when go to S4")
 Cc: <stable+noautosel@kernel.org> # needs the previous patch
+Signed-off-by: Trung Lê <8@tle.id.au>
 ---
  drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.c | 27 ---------------------
  drivers/gpu/drm/amd/amdgpu/amdgpu_acpi.h |  2 --

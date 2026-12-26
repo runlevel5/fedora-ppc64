@@ -1203,7 +1203,7 @@ Patch132: powernv-hibernation-wip-0003-fixes-from-the-second-review.patch
 # Message-ID <20261225110847.37243-1-8@tle.id.au>
 # Patch 1 is the file as sent. Patch 2 has the same code with its commit
 # message corrected after review (origin of the helper, Fixes: with
-# stable+noautosel); that version has not been sent and is not signed off.
+# stable+noautosel); that is the v2 file, which has not been sent yet.
 # Patch 2 must not be applied without patch 1.
 Patch133: drm-amdgpu-0001-Skip-the-noirq-reset-when-the-device-was-not-suspended.patch
 Patch134: drm-amdgpu-0002-Make-the-freeze-time-reset-decision-independent-of-ACPI.patch
