@@ -1,0 +1,176 @@
+From 0437a25b0ebf2c85aabd4b55bf00a31830b66366 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 26 Dec 2026 21:29:52 +1100
+Subject: [PATCH 6/9] ZJIT: Add a CI check, docs and NEWS for ppc64le
+
+There is no ppc64le runner, so a job in zjit-ubuntu.yml runs cargo
+check for powerpc64le-unknown-linux-gnu, with the C cross compiler that
+Capstone builds with. doc/jit/zjit.md and NEWS.md list Linux on ppc64le
+(POWER8 or later). Comments in shared code that say what x86_64 and
+arm64 do name ppc64 too, and ruby_str_to_rust_string_result casts
+RSTRING_PTR to *const u8, which clippy asks for where c_char is
+unsigned.
+---
+ .github/workflows/zjit-ubuntu.yml | 27 +++++++++++++++++++++++++++
+ NEWS.md                           |  3 +++
+ doc/jit/zjit.md                   |  8 ++++++--
+ jit.c                             |  3 ++-
+ zjit/src/backend/lir.rs           |  4 ++--
+ zjit/src/codegen.rs               |  5 +++--
+ zjit/src/cruby.rs                 |  2 +-
+ 7 files changed, 44 insertions(+), 8 deletions(-)
+
+diff --git a/.github/workflows/zjit-ubuntu.yml b/.github/workflows/zjit-ubuntu.yml
+index cd6f9e84b9..49e993132a 100644
+--- a/.github/workflows/zjit-ubuntu.yml
++++ b/.github/workflows/zjit-ubuntu.yml
+@@ -55,6 +55,33 @@ jobs:
+       - run: cargo clippy --all-targets --all-features
+         working-directory: zjit
+ 
++  check-ppc64le:
++    name: cargo check (ppc64le)
++
++    runs-on: ubuntu-22.04
++
++    if: >-
++      ${{!(false
++      || contains(github.event.head_commit.message, '[DOC]')
++      || contains(github.event.pull_request.title, '[DOC]')
++      || contains(github.event.pull_request.labels.*.name, 'Documentation')
++      || (github.event.pull_request.user.login == 'dependabot[bot]' && !startsWith(github.head_ref, 'dependabot/cargo'))
++      )}}
++
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++
++      - run: rustup target add powerpc64le-unknown-linux-gnu
++
++      # Capstone, which the tests depend on, compiles its C code for the target
++      - run: sudo apt-get install -y gcc-powerpc64le-linux-gnu
++
++      # There is no ppc64le runner to run the tests on. Make sure the backend compiles.
++      - run: cargo check --all-targets --target powerpc64le-unknown-linux-gnu
++        working-directory: zjit
++
+   doc-test:
+     name: cargo test --doc
+     runs-on: ubuntu-22.04
+diff --git a/NEWS.md b/NEWS.md
+index b0367b5260..e5a461cbda 100644
+--- a/NEWS.md
++++ b/NEWS.md
+@@ -1070,6 +1070,9 @@ A lot of work has gone into making Ractors more stable, performant, and usable.
+       `Struct` classes.
+     * Instance variable reads and shareable constants are now compiled
+       while multiple Ractors are running. [[GH-18362]] [[GH-18881]]
++* Platforms
++    * ZJIT now supports Linux on ppc64le CPUs (POWER8 or later).  It is not
++      built by default there.  Configure with `--enable-zjit`.
+ * Command-line options
+     * `--zjit-stats=FILE` writes stats as JSON when `FILE` ends with `.json`.
+       [[GH-18228]]
+diff --git a/doc/jit/zjit.md b/doc/jit/zjit.md
+index 7c252244e1..4e80ed771a 100644
+--- a/doc/jit/zjit.md
++++ b/doc/jit/zjit.md
+@@ -7,12 +7,13 @@
+ ZJIT is a method-based just-in-time (JIT) compiler for Ruby. It uses profile
+ information from the interpreter to guide optimization in the compiler.
+ 
+-ZJIT is currently supported for macOS, Linux and BSD on x86-64 and arm64/aarch64 CPUs.
++ZJIT is currently supported for macOS, Linux and BSD on x86-64 and arm64/aarch64 CPUs,
++and for Linux on ppc64le CPUs (POWER8 or later).
+ This project is open source and falls under the same license as CRuby.
+ 
+ ## Current Limitations
+ 
+-ZJIT may not be suitable for certain applications. It currently only supports macOS, Linux and BSD on x86-64 and arm64/aarch64 CPUs. ZJIT will use more memory than the Ruby interpreter because the JIT compiler needs to generate machine code in memory and maintain additional state information.
++ZJIT may not be suitable for certain applications. It currently only supports macOS, Linux and BSD on x86-64 and arm64/aarch64 CPUs, and Linux on ppc64le CPUs. ZJIT will use more memory than the Ruby interpreter because the JIT compiler needs to generate machine code in memory and maintain additional state information.
+ You can change how much executable memory is allocated using [ZJIT's command-line options](rdoc-ref:@Command-Line+Options).
+ 
+ ## Contributing
+@@ -53,6 +54,9 @@ Refer to [Building Ruby](rdoc-ref:contributing/building_ruby.md) for general bui
+ Additionally, ZJIT requires Rust 1.85.0 or later. Release builds need only `rustc`. Development
+ builds require `cargo` and may download dependencies. GNU Make is required.
+ 
++On x86-64 and arm64/aarch64, `configure` enables ZJIT when it finds a suitable `rustc`.
++On ppc64le, ZJIT is only built when `--enable-zjit` is given.
++
+ ### For normal use
+ 
+ To build ZJIT on macOS:
+diff --git a/jit.c b/jit.c
+index 9942fbfb61..e10863142e 100644
+--- a/jit.c
++++ b/jit.c
+@@ -811,6 +811,7 @@ rb_jit_reserve_addr_space(uint32_t mem_size)
+ # else
+     // On x86-64, aim for the +/-2GiB range of near CALL,
+     // balancing space probed and time spent probing.
++    // 64-bit PowerPC does the same, for the +/-8GiB of its prefixed instructions.
+     const uintptr_t probe_stride = 64 * 1024 * 1024;
+     // Related to the stride. Any successful trial will be within INT32_MAX
+     // range with slack for the binary size.
+@@ -1072,7 +1073,7 @@ void
+ rb_jit_icache_invalidate(void *start, void *end)
+ {
+     // Clear/invalidate the instruction cache. Compiles to nothing on x86_64
+-    // but required on ARM before running freshly written code.
++    // but required on ARM and PowerPC before running freshly written code.
+     // On Darwin it's the same as calling sys_icache_invalidate().
+ #ifdef __GNUC__
+     __builtin___clear_cache(start, end);
+diff --git a/zjit/src/backend/lir.rs b/zjit/src/backend/lir.rs
+index e68a2e3cb7..f12fbfc13a 100644
+--- a/zjit/src/backend/lir.rs
++++ b/zjit/src/backend/lir.rs
+@@ -2593,7 +2593,7 @@ impl Assembler
+     /// in C calling convention registers, and pop saved registers after.
+     ///
+     /// Arguments that don't fit in `c_arg_regs` are passed on the native stack
+-    /// as specified by the C ABI (SysV on x86_64, AAPCS64 on arm64): an
++    /// as specified by the C ABI (SysV on x86_64, AAPCS64 on arm64, ELF on ppc64): an
+     /// outgoing-argument area is reserved *below* the survivor pushes right
+     /// before the call and torn down right after it. Keeping the pushes above
+     /// that area matters for two reasons: stack maps locate pushed survivors
+@@ -2724,7 +2724,7 @@ impl Assembler
+                     }
+ 
+                     // Push arguments that don't fit in `c_arg_regs` onto the
+-                    // native stack, as specified by the C ABI (SysV/AAPCS64).
++                    // native stack, as specified by the C ABI (SysV/AAPCS64/ELF).
+                     // Pairs are pushed from the last argument to the first so
+                     // that lower-numbered arguments end up at lower addresses,
+                     // with an odd argument count padded to a full pair to keep
+diff --git a/zjit/src/codegen.rs b/zjit/src/codegen.rs
+index 8f1b5413c3..d0418490f5 100644
+--- a/zjit/src/codegen.rs
++++ b/zjit/src/codegen.rs
+@@ -4232,8 +4232,9 @@ fn gen_function_stub(cb: &mut CodeBlock, iseq_call: IseqCallRef) -> Result<CodeP
+             CArgLocation::Reg(reg) => reg,
+             CArgLocation::StackSlot(slot) => {
+                 // The stub runs before any frame setup, so stack-passed arguments
+-                // sit right above the return address (x86_64) or right at the
+-                // native SP (arm64, where the return address is in a register).
++                // sit right above the return address (x86_64), right at the
++                // native SP (arm64, where the return address is in a register),
++                // or above the linkage and parameter save areas (ppc64).
+                 asm.load_into(scratch_reg, Opnd::mem(64, NATIVE_STACK_PTR, C_STACK_ARGS_ENTRY_OFFSET + slot as i32 * SIZEOF_VALUE_I32));
+                 scratch_reg
+             }
+diff --git a/zjit/src/cruby.rs b/zjit/src/cruby.rs
+index 11645a8f14..d79371bb82 100644
+--- a/zjit/src/cruby.rs
++++ b/zjit/src/cruby.rs
+@@ -1031,7 +1031,7 @@ pub fn iseq_get_location(iseq: IseqPtr, pos: u32) -> String {
+ }
+ 
+ pub fn ruby_str_to_rust_string_result(v: VALUE) -> Result<String, std::string::FromUtf8Error> {
+-    let str_ptr = unsafe { rb_RSTRING_PTR(v) } as *mut u8;
++    let str_ptr = unsafe { rb_RSTRING_PTR(v) } as *const u8;
+     let str_len: usize = unsafe { rb_RSTRING_LEN(v) }.try_into().unwrap();
+     let str_slice: &[u8] = unsafe { std::slice::from_raw_parts(str_ptr, str_len) };
+     String::from_utf8(str_slice.to_vec())
