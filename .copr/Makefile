@@ -9,7 +9,7 @@ specdir := $(abspath $(dir $(spec)))
 
 srpm:
 	dnf -y install rpmdevtools rpm-build
-	spectool --get-files --directory $(specdir) $(spec)
+	spectool --define "_sourcedir $(specdir)" --get-files --directory $(specdir) $(spec)
 	if [ -x $(specdir)/sources.sh ]; then $(specdir)/sources.sh $(spec); fi
 	rpmbuild -bs \
 		--define "_sourcedir $(specdir)" \
