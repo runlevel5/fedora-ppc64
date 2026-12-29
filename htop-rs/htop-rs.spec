@@ -1,7 +1,7 @@
 %bcond check 1
 
 Name:           htop-rs
-Version:        0.2.1
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        Interactive process viewer, a Rust port of htop
 
@@ -11,13 +11,10 @@ SourceLicense:  GPL-2.0-or-later
 License:        %{shrink:
     GPL-2.0-or-later AND
     MIT AND
-    (0BSD OR MIT OR Apache-2.0) AND
     (Apache-2.0 OR MIT) AND
     (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND
-    (BSD-2-Clause OR MIT OR Apache-2.0) AND
     (MIT OR Apache-2.0) AND
-    ((MIT OR Apache-2.0) AND Unicode-3.0) AND
-    (MIT OR Zlib OR Apache-2.0) AND
+    (Unlicense OR MIT) AND
     (Zlib OR Apache-2.0 OR MIT)
 }
 URL:            https://github.com/runlevel5/htop-rs
@@ -26,7 +23,7 @@ Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
 # SRPM is built.
 Source1:        %{name}-%{version}-vendor.tar.xz
 
-BuildRequires:  cargo >= 1.99.1
+BuildRequires:  cargo >= 1.88
 BuildRequires:  cargo-rpm-macros >= 26
 BuildRequires:  gcc
 
@@ -69,6 +66,9 @@ install -Dpm 0755 target/rpm/htop-rs %{buildroot}%{_bindir}/htop-rs
 %{_bindir}/htop-rs
 
 %changelog
+* Tue Dec 29 2026 Trung Lê <trung.le@ruby-journal.com> - 0.4.0-1
+- Update to 0.4.0
+
 * Thu Nov 05 2026 Trung Lê <trung.le@ruby-journal.com> - 0.2.1-1
 - Update to 0.2.1
 
