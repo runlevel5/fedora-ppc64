@@ -1228,8 +1228,8 @@ Patch135: pm-hibernate-0001-Resume-devices-when-the-image-cannot-be-saved.patch
 # and the machine checkstops. Seen on a Blackbird with 160 GB when Petitboot
 # starts the operating system; it is the kernel doing the kexec that needs
 # the fix, so here it matters for "kexec -e" from Fedora, not for booting.
-# Kept here as a backup and NOT applied. Posted to linuxppc-dev on
-# 2026-12-30, the file is the patch as sent:
+# Applied. Posted to linuxppc-dev on 2026-12-30 and not reviewed there
+# yet; the file is the patch as sent:
 # Message-ID <20261230003002.61960-1-8@tle.id.au>
 # Tested in QEMU only (PowerNV and pseries, kexec_load, kexec_file, kdump);
 # the numbers are in the patch.
@@ -2107,6 +2107,8 @@ ApplyPatch powerpc-swsusp-0007-Unregister-the-boot-CPU-s-DTL-across-hibernation.
 ApplyPatch powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
 
 ApplyPatch driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-blocked.patch
+
+ApplyPatch powerpc-kexec-0001-Have-current-be-init_task-while-the-segments-are-copied.patch
 
 # The powernv-hibernation-wip, drm-amdgpu and pm-hibernate patches are
 # deliberately not applied.
@@ -4706,6 +4708,7 @@ fi\
 - powerpc/swsusp: Copy the image back in real mode under radix (Trung Lê)
 - powerpc/pseries: Unregister the boot CPU's DTL across hibernation (Trung Lê)
 - powerpc/swsusp: Don't restore the timebase in an LPAR (Trung Lê)
+- powerpc/kexec: Have current be init_task while the segments are copied (Trung Lê)
 - driver core: Don't reorder deferred devices while probing is blocked (Trung Lê)
 - PowerNV hibernation work in progress added as patch files, not applied (Trung Lê)
 - drm/amdgpu hibernation reset fixes added as patch files, not applied (Trung Lê)
