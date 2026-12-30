@@ -1,5 +1,5 @@
 Name:           ibus-bambusa
-Version:        0.4.0
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Vietnamese input method engine for GNOME (Wayland)
 
@@ -72,6 +72,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/ibus-setup-bambusa.de
 %{_datadir}/glib-2.0/schemas/org.freedesktop.IBus.bambusa.gschema.xml
 
 %changelog
+* Wed Dec 30 2026 Trung Lê <8@tle.id.au> - 0.5.0-1
+- Update to 0.5.0: fixes out-of-order key events and macro export, drops the
+  unused input modes, and speeds up the per-key path.
+
 * Sun Jun 14 2026 Trung Lê <8@tle.id.au> - 0.4.0-1
 - Unregister engine objects on destroy (fixes a per-context object-server leak)
   and cap concurrently live engines.
