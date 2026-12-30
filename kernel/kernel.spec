@@ -1221,6 +1221,20 @@ Patch134: drm-amdgpu-0002-Make-the-freeze-time-reset-decision-independent-of-ACP
 # Radeon survived a forced write failure. Not tested on any ACPI machine.
 Patch135: pm-hibernate-0001-Resume-devices-when-the-image-cannot-be-saved.patch
 
+# powerpc/kexec: have current be init_task while the segments are copied.
+# kexec copies the new kernel over the task struct of the task that called
+# it, and with it the preempt count that keeps copy_page() off VMX; on
+# PowerNV the copy then loads through an overwritten pointer in real mode
+# and the machine checkstops. Seen on a Blackbird with 160 GB when Petitboot
+# starts the operating system; it is the kernel doing the kexec that needs
+# the fix, so here it matters for "kexec -e" from Fedora, not for booting.
+# Kept here as a backup and NOT applied. Posted to linuxppc-dev on
+# 2026-12-30, the file is the patch as sent:
+# Message-ID <20261230003002.61960-1-8@tle.id.au>
+# Tested in QEMU only (PowerNV and pseries, kexec_load, kexec_file, kdump);
+# the numbers are in the patch.
+Patch136: powerpc-kexec-0001-Have-current-be-init_task-while-the-segments-are-copied.patch
+
 # empty final patch to facilitate testing of kernel patches
 Patch999999: linux-kernel-test.patch
 
