@@ -249,6 +249,12 @@ pushd js/src/
 %{_includedir}/mozjs-%{major}/
 
 %changelog
+* Fri Jan 01 2027 Trung Lê <8@tle.id.au> - 140.17.0-3
+- Refresh the PPC64LE JIT backend from runlevel5/firefox-ppc64 140.17.0esr,
+  as re-cut on 2027-01-01: fixes from a review of the backend (atomics, the
+  native-call ABI, WebAssembly frame iteration and trap-instruction
+  summaries) with their regression tests
+
 * Sun Nov 22 2026 Trung Lê <8@tle.id.au> - 140.17.0-3
 - Add the PPC64LE JIT backend from runlevel5/firefox-ppc64, ported to 140esr:
   the baseline interpreter, Baseline, Ion, WebAssembly and irregexp, with
