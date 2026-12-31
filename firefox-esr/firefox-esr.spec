@@ -199,7 +199,7 @@ ExcludeArch: i686
 Summary:        Mozilla Firefox Web browser, Extended Support Release
 Name:           firefox-esr
 Version:        153.9.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 # Mozilla's tarball and langpacks carry the esr suffix; the unpacked tree does not.
 %global upstream_version %{version}esr
 URL:            https://www.mozilla.org/firefox/
@@ -1264,6 +1264,14 @@ fi
 #---------------------------------------------------------------------
 
 %changelog
+* Fri Jan 01 2027 Trung Lê <8@tle.id.au> - 153.9.0-2
+- Refresh the ppc64le series from runlevel5/firefox-ppc64 153.9.0esr, as
+  re-cut on 2027-01-01: the JIT backend (ppc64-004) gains the fixes from a
+  review of the backend (atomics, floating-point rounding, the native-call
+  ABI, WebAssembly frame iteration and trap-instruction summaries) with
+  their regression tests, and the Skia VSX port (ppc64-002) a small fix;
+  the other patches are unchanged in content
+
 * Tue Dec 08 2026 Trung Lê <8@tle.id.au> - 153.9.0-1
 - Update to 153.9.0esr
 - Take the ppc64le series from runlevel5/firefox-ppc64 153.9.0esr
