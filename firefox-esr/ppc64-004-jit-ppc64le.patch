@@ -1,7 +1,7 @@
-From e51a488d42bc6cc59f824a5722c026a6ac9c31f4 Mon Sep 17 00:00:00 2001
+From ee9230fc2e69365c17d5e88345e09c4bb8839312 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Fri, 12 Jun 2026 16:02:28 +1000
-Subject: [PATCH 04/26] Add PPC64LE JIT backend
+Subject: [PATCH 04/30] Add PPC64LE JIT backend
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -11,6 +11,7 @@ https://github.com/chmeeedalf/gecko-dev
 
 Co-authored-by: Cameron Kaiser <classilla@floodgap.com>
 Co-authored-by: Justin Hibbits <chmeeedalf@gmail.com>
+Co-authored-by: Paul Menzel <pmenzel@molgen.mpg.de>
 Assisted-by: Lance Albertson <lance@osuosl.org>
 Assisted-by: Thushan Fernando <thushan@thushanfernando.com>
 Assisted-by: Timothy Pearson <tpearson@solidsilicon.com>
@@ -28,8 +29,12 @@ Assisted-by: Claude Fable 5 <noreply@anthropic.com>
  .../tests/ion/div-mod-by-constant-values.js   |   36 +
  .../math-round-small-positive-stays-in-ion.js |   35 +
  .../tests/ion/mod-constant-pow2-minus-one.js  |   72 +
+ .../tests/ion/mod-int32-min-negative-zero.js  |   16 +
  .../tests/ion/mod-pow2-negative-dividend.js   |   65 +
+ .../tests/ion/truncate-double-negative-add.js |   29 +
  .../tests/math-min-max-corner-cases.js        |   44 +
+ .../wasm/atomic-cmpxchg-failure-ordering.js   |   70 +
+ .../tests/wasm/atomic-negative-i32-address.js |   36 +
  js/src/jit-test/tests/wasm/atomicity.js       |    8 +-
  .../tests/wasm/div-rem-by-constant.js         |   80 +
  .../wasm/div-u-operands-not-clobbered.js      |   20 +
@@ -37,6 +42,7 @@ Assisted-by: Claude Fable 5 <noreply@anthropic.com>
  .../large-memory-i64-index-not-clobbered.js   |   22 +
  .../jit-test/tests/wasm/memory-oob-message.js |   10 +-
  .../tests/wasm/memory64-offset-access.js      |   74 +
+ .../multi-value/stack-results-large-frame.js  |   33 +
  js/src/jit-test/tests/wasm/profiling.js       |    6 +
  .../regress/select-i32-condition-high-bits.js |   28 +
  js/src/jit-test/tests/wasm/simd/bug1946618.js |    7 +-
@@ -44,23 +50,29 @@ Assisted-by: Claude Fable 5 <noreply@anthropic.com>
  .../wasm/simd/extract-lane-canonicalize.js    |   47 +
  .../wasm/simd/interrupt-preserves-v128.js     |   55 +
  .../jit-test/tests/wasm/simd/ion-analysis.js  |    7 +-
+ .../wasm/simd/lane-negative-i32-address.js    |   28 +
  .../large-memory-lane-index-zero-extended.js  |   30 +
  .../simd/load-store-lane-ptr-not-clobbered.js |   19 +
  .../simd/reduce-and-branch-trivial-block.js   |   55 +
+ .../wasm/simd/relaxed-min-max-input-live.js   |   29 +
  .../relaxed-min-max-operands-not-clobbered.js |   29 +
+ .../wasm/simd/relaxed-nmadd-exact-zero.js     |   25 +
  .../wasm/simd/unary-preserves-live-regs.js    |  148 +
+ .../tests/wasm/udiv-input-live-after.js       |   13 +
  js/src/jit/Assembler.h                        |    2 +
+ js/src/jit/AtomicOp.h                         |   13 +
+ js/src/jit/BaselineCodeGen.cpp                |    4 +
  js/src/jit/BaselineIC.cpp                     |    2 +
- js/src/jit/CacheIRCompiler.cpp                |   16 +
- js/src/jit/CodeGenerator.cpp                  |    6 +
+ js/src/jit/CacheIRCompiler.cpp                |   18 +-
+ js/src/jit/CodeGenerator.cpp                  |   10 +-
  js/src/jit/CodeGenerator.h                    |    2 +
  js/src/jit/EffectiveAddressAnalysis.cpp       |    2 +-
  js/src/jit/ExecutableAllocator.cpp            |   10 +-
  js/src/jit/FlushICache.cpp                    |    3 +-
  js/src/jit/FlushICache.h                      |   11 +-
- js/src/jit/GenerateABIFunctionType.py         |  100 +
+ js/src/jit/GenerateABIFunctionType.py         |   95 +
  js/src/jit/JitContext.cpp                     |    4 +
- js/src/jit/JitFrames.cpp                      |   10 +
+ js/src/jit/JitFrames.cpp                      |    9 +
  js/src/jit/JitFrames.h                        |   12 +-
  js/src/jit/LIR.cpp                            |    4 +-
  js/src/jit/LIR.h                              |   10 +-
@@ -69,10 +81,10 @@ Assisted-by: Claude Fable 5 <noreply@anthropic.com>
  js/src/jit/Lowering.cpp                       |    2 +-
  js/src/jit/Lowering.h                         |    2 +
  js/src/jit/MacroAssembler-inl.h               |    2 +
- js/src/jit/MacroAssembler.cpp                 |   25 +-
+ js/src/jit/MacroAssembler.cpp                 |   42 +-
  js/src/jit/MacroAssembler.h                   |  655 +-
  js/src/jit/MoveEmitter.h                      |    2 +
- js/src/jit/MoveResolver.cpp                   |   16 +
+ js/src/jit/MoveResolver.cpp                   |   17 +
  js/src/jit/RegisterAllocator.h                |    7 +-
  js/src/jit/RegisterSets.h                     |    5 +
  js/src/jit/Registers.h                        |    2 +
@@ -82,34 +94,34 @@ Assisted-by: Claude Fable 5 <noreply@anthropic.com>
  js/src/jit/SharedICRegisters.h                |    2 +
  js/src/jit/Simulator.h                        |    2 +
  js/src/jit/moz.build                          |   12 +
- js/src/jit/ppc64/Architecture-ppc64.cpp       |  221 +
- js/src/jit/ppc64/Architecture-ppc64.h         |  580 ++
- js/src/jit/ppc64/Assembler-ppc64.cpp          | 3200 +++++++
- js/src/jit/ppc64/Assembler-ppc64.h            | 2093 +++++
- js/src/jit/ppc64/CodeGenerator-ppc64.cpp      | 3999 +++++++++
+ js/src/jit/ppc64/Architecture-ppc64.cpp       |  230 +
+ js/src/jit/ppc64/Architecture-ppc64.h         |  589 ++
+ js/src/jit/ppc64/Assembler-ppc64.cpp          | 3255 +++++++
+ js/src/jit/ppc64/Assembler-ppc64.h            | 2108 +++++
+ js/src/jit/ppc64/CodeGenerator-ppc64.cpp      | 4042 +++++++++
  js/src/jit/ppc64/CodeGenerator-ppc64.h        |   99 +
  js/src/jit/ppc64/LIR-ppc64.h                  |  135 +
  js/src/jit/ppc64/Lowering-ppc64.cpp           | 1355 +++
  js/src/jit/ppc64/Lowering-ppc64.h             |  105 +
- js/src/jit/ppc64/MacroAssembler-ppc64-inl.h   | 6204 +++++++++++++
- js/src/jit/ppc64/MacroAssembler-ppc64.cpp     | 3344 +++++++
- js/src/jit/ppc64/MacroAssembler-ppc64.h       | 2110 +++++
+ js/src/jit/ppc64/MacroAssembler-ppc64-inl.h   | 6214 +++++++++++++
+ js/src/jit/ppc64/MacroAssembler-ppc64.cpp     | 3349 +++++++
+ js/src/jit/ppc64/MacroAssembler-ppc64.h       | 2114 +++++
  js/src/jit/ppc64/MoveEmitter-ppc64.cpp        |  355 +
  js/src/jit/ppc64/MoveEmitter-ppc64.h          |   59 +
  js/src/jit/ppc64/SharedICHelpers-ppc64-inl.h  |   83 +
  js/src/jit/ppc64/SharedICHelpers-ppc64.h      |   97 +
  js/src/jit/ppc64/SharedICRegisters-ppc64.h    |   46 +
- js/src/jit/ppc64/Simulator-ppc64.cpp          | 7751 +++++++++++++++++
+ js/src/jit/ppc64/Simulator-ppc64.cpp          | 7742 +++++++++++++++++
  js/src/jit/ppc64/Simulator-ppc64.h            |  590 ++
  js/src/jit/ppc64/Trampoline-ppc64.cpp         |  648 ++
  js/src/jit/shared/Assembler-shared.h          |    5 +-
  .../AtomicOperations-feeling-lucky-gcc.h      |    3 +-
  js/src/jit/shared/CodeGenerator-shared.cpp    |    6 +-
- .../IonAssemblerBufferWithConstantPools.h     |   10 +-
+ .../IonAssemblerBufferWithConstantPools.h     |   10 +
  js/src/jit/shared/Lowering-shared-inl.h       |    2 +-
  js/src/js-config.mozbuild                     |    1 +
  js/src/jsapi-tests/testAssemblerBuffer.cpp    |    3 +-
- js/src/jsapi-tests/testJitABIcalls.cpp        |    5 +
+ js/src/jsapi-tests/testJitABIcalls.cpp        |   29 +
  js/src/jsapi-tests/testWasmReturnCalls.cpp    |   10 +-
  js/src/jsapi-tests/testsJit.cpp               |   20 +
  js/src/shell/js.cpp                           |   25 +
@@ -117,6 +129,7 @@ Assisted-by: Claude Fable 5 <noreply@anthropic.com>
  js/src/tests/jstests.py                       |   11 +
  js/src/tests/shell/os.js                      |    8 +-
  js/src/util/Poison.h                          |    2 +
+ js/src/vm/BoundFunctionObject.h               |    9 +
  js/src/wasm/WasmAnyRef.h                      |    7 +-
  js/src/wasm/WasmBCDefs.h                      |    7 +
  js/src/wasm/WasmBCMemory.cpp                  |   47 +-
@@ -125,40 +138,50 @@ Assisted-by: Claude Fable 5 <noreply@anthropic.com>
  js/src/wasm/WasmCodegenConstants.h            |    3 +-
  js/src/wasm/WasmCodegenTypes.cpp              |   11 +-
  js/src/wasm/WasmCompile.cpp                   |    6 +-
- js/src/wasm/WasmFrameIter.cpp                 |  118 +
+ js/src/wasm/WasmFrameIter.cpp                 |  128 +
  js/src/wasm/WasmGC.cpp                        |    8 +
  js/src/wasm/WasmGenerator.cpp                 |   18 +-
+ js/src/wasm/WasmInstance.cpp                  |    3 +
  js/src/wasm/WasmIonCompile.cpp                |    2 +-
  js/src/wasm/WasmMemory.cpp                    |    4 +-
  js/src/wasm/WasmSignalHandlers.cpp            |   20 +-
  js/src/wasm/WasmStacks.cpp                    |   31 +-
- js/src/wasm/WasmStubs.cpp                     |   43 +-
- js/src/wasm/WasmSummarizeInsn.cpp             |  171 +
+ js/src/wasm/WasmStubs.cpp                     |   52 +-
+ js/src/wasm/WasmSummarizeInsn.cpp             |  184 +
  js/src/wasm/WasmValue.cpp                     |    2 +-
  js/xpconnect/src/nsXPConnect.cpp              |    2 +-
  js/xpconnect/src/xpcpublic.h                  |    2 +
  memory/gtest/TestJemalloc.cpp                 |   18 +
  mfbt/Assertions.h                             |    5 +
- 121 files changed, 35735 insertions(+), 443 deletions(-)
+ 134 files changed, 36257 insertions(+), 444 deletions(-)
  create mode 100644 js/src/jit-test/tests/baseline/branch8-16-immediate-width.js
  create mode 100644 js/src/jit-test/tests/ion/div-mod-by-constant-values.js
  create mode 100644 js/src/jit-test/tests/ion/math-round-small-positive-stays-in-ion.js
  create mode 100644 js/src/jit-test/tests/ion/mod-constant-pow2-minus-one.js
+ create mode 100644 js/src/jit-test/tests/ion/mod-int32-min-negative-zero.js
  create mode 100644 js/src/jit-test/tests/ion/mod-pow2-negative-dividend.js
+ create mode 100644 js/src/jit-test/tests/ion/truncate-double-negative-add.js
  create mode 100644 js/src/jit-test/tests/math-min-max-corner-cases.js
+ create mode 100644 js/src/jit-test/tests/wasm/atomic-cmpxchg-failure-ordering.js
+ create mode 100644 js/src/jit-test/tests/wasm/atomic-negative-i32-address.js
  create mode 100644 js/src/jit-test/tests/wasm/div-rem-by-constant.js
  create mode 100644 js/src/jit-test/tests/wasm/div-u-operands-not-clobbered.js
  create mode 100644 js/src/jit-test/tests/wasm/large-memory-i64-index-not-clobbered.js
  create mode 100644 js/src/jit-test/tests/wasm/memory64-offset-access.js
+ create mode 100644 js/src/jit-test/tests/wasm/multi-value/stack-results-large-frame.js
  create mode 100644 js/src/jit-test/tests/wasm/regress/select-i32-condition-high-bits.js
  create mode 100644 js/src/jit-test/tests/wasm/simd/extmul-aliased-dest.js
  create mode 100644 js/src/jit-test/tests/wasm/simd/extract-lane-canonicalize.js
  create mode 100644 js/src/jit-test/tests/wasm/simd/interrupt-preserves-v128.js
+ create mode 100644 js/src/jit-test/tests/wasm/simd/lane-negative-i32-address.js
  create mode 100644 js/src/jit-test/tests/wasm/simd/large-memory-lane-index-zero-extended.js
  create mode 100644 js/src/jit-test/tests/wasm/simd/load-store-lane-ptr-not-clobbered.js
  create mode 100644 js/src/jit-test/tests/wasm/simd/reduce-and-branch-trivial-block.js
+ create mode 100644 js/src/jit-test/tests/wasm/simd/relaxed-min-max-input-live.js
  create mode 100644 js/src/jit-test/tests/wasm/simd/relaxed-min-max-operands-not-clobbered.js
+ create mode 100644 js/src/jit-test/tests/wasm/simd/relaxed-nmadd-exact-zero.js
  create mode 100644 js/src/jit-test/tests/wasm/simd/unary-preserves-live-regs.js
+ create mode 100644 js/src/jit-test/tests/wasm/udiv-input-live-after.js
  create mode 100644 js/src/jit/ppc64/Architecture-ppc64.cpp
  create mode 100644 js/src/jit/ppc64/Architecture-ppc64.h
  create mode 100644 js/src/jit/ppc64/Assembler-ppc64.cpp
@@ -733,6 +756,28 @@ index 0000000000..fb2e44c367
 +    assertEq(pressure(buf, i), refmod(buf[i & 63], 65535));
 +  }
 +}
+diff --git a/js/src/jit-test/tests/ion/mod-int32-min-negative-zero.js b/js/src/jit-test/tests/ion/mod-int32-min-negative-zero.js
+new file mode 100644
+index 0000000000..5475aef353
+--- /dev/null
++++ b/js/src/jit-test/tests/ion/mod-int32-min-negative-zero.js
+@@ -0,0 +1,16 @@
++// |jit-test| --ion-offthread-compile=off
++
++// Keep the top-level script out of Ion so mod() runs its own Ion code.
++with ({}) {}
++
++function mod(a, b) {
++  return a % b;
++}
++
++for (let i = 0; i < 3000; i++) {
++  assertEq(mod(i + 1, 3), (i + 1) % 3);
++  assertEq(mod(-(i * 4) - 1, 4), -1);
++}
++assertEq(mod(-2147483648, -1), -0);
++assertEq(mod(-2147483648, -1), -0);
++assertEq(mod(-2147483648, 1), -0);
 diff --git a/js/src/jit-test/tests/ion/mod-pow2-negative-dividend.js b/js/src/jit-test/tests/ion/mod-pow2-negative-dividend.js
 new file mode 100644
 index 0000000000..12e954da42
@@ -804,6 +849,41 @@ index 0000000000..12e954da42
 +    assertEq(pressure(s), expect);
 +  }
 +}
+diff --git a/js/src/jit-test/tests/ion/truncate-double-negative-add.js b/js/src/jit-test/tests/ion/truncate-double-negative-add.js
+new file mode 100644
+index 0000000000..ebc70ff333
+--- /dev/null
++++ b/js/src/jit-test/tests/ion/truncate-double-negative-add.js
+@@ -0,0 +1,29 @@
++// |jit-test| --ion-eager; --ion-offthread-compile=off
++const ta = new Int16Array(16);
++const dv = new DataView(new ArrayBuffer(16));
++const arr = [];
++const o = {p: 1, q: 2.5, r: -3};
++function f(a, b, c) {
++  let x = 0;
++  for (let j = 0; j < 3; j++) {
++    x = ((((Math.min(o.r, 0) + (a | 0)) !== ((c - 5e-324) >>> 0)
++           ? (Math.log(b) !== (ta[a & 15] % arr[15]) ? Math.fround(b) * 3 : (o.r + a))
++           : o.r) % dv.getFloat64((a & 7) % 9, false)) >>> 0);
++  }
++  return x;
++}
++const inputs = [256, -(2 ** 53), -0x100000001, -129, 2 ** 64, 64, 0x100000000, 7, 5e-324, Infinity];
++for (let i = 0; i < 200; i++) {
++  const a = inputs[i % inputs.length];
++  const b = inputs[(i * 7 + 1) % inputs.length];
++  const c = inputs[(i * 3 + 2) % inputs.length];
++  assertEq(f(a, b, c), 0);
++}
++
++function g(d) {
++  return Math.min(o.r, 0) + (d | 0);
++}
++for (let i = 0; i < 2000; i++) {
++  const d = -129.5 - (i & 7);
++  assertEq(g(d), -3 + Math.trunc(d));
++}
 diff --git a/js/src/jit-test/tests/math-min-max-corner-cases.js b/js/src/jit-test/tests/math-min-max-corner-cases.js
 new file mode 100644
 index 0000000000..600d4a34a6
@@ -854,6 +934,124 @@ index 0000000000..600d4a34a6
 +// Run cold (Baseline) and hot (Ion).
 +check();
 +for (let i = 0; i < 5000; i++) check();
+diff --git a/js/src/jit-test/tests/wasm/atomic-cmpxchg-failure-ordering.js b/js/src/jit-test/tests/wasm/atomic-cmpxchg-failure-ordering.js
+new file mode 100644
+index 0000000000..793839601a
+--- /dev/null
++++ b/js/src/jit-test/tests/wasm/atomic-cmpxchg-failure-ordering.js
+@@ -0,0 +1,70 @@
++// |jit-test| skip-if: !wasmThreadsEnabled() || helperThreadCount() === 0 || getBuildConfiguration("simulator")
++
++// A compare-exchange that fails is still a sequentially consistent load: loads
++// that follow it must not see values older than the one it returned. This is
++// the message passing litmus test with a failing compare-exchange as the
++// reader's acquire.
++
++const ITERATIONS = 1000000;
++
++const FLAG = 65536;
++const DONE = 131072;
++
++// If the expected value matches the (low bits of the) flag, the compare-exchange
++// stores the same value, so the flag never changes here.
++const tests = {
++  cmpxchg8: [0xff, `(i32.atomic.rmw8.cmpxchg_u (i32.const ${FLAG}) (i32.const 0) (i32.const 0))`],
++  cmpxchg16: [0xffff, `(i32.atomic.rmw16.cmpxchg_u (i32.const ${FLAG}) (i32.const 0) (i32.const 0))`],
++  cmpxchg32: [-1, `(i32.atomic.rmw.cmpxchg (i32.const ${FLAG}) (i32.const 0) (i32.const 0))`],
++  cmpxchg64: [-1, `(i32.wrap_i64 (i64.atomic.rmw.cmpxchg (i32.const ${FLAG}) (i64.const 0) (i64.const 0)))`],
++};
++
++for (let [name, [mask, cmpxchg]] of Object.entries(tests)) {
++  // The writer stores a counter to the data and then to the flag. If the reader
++  // gets the count N from the flag, it must not get less than N from the data.
++  //
++  // A narrow compare-exchange returns only the low bits of the count. The
++  // atomic loads of the full count before and after determine the other bits,
++  // if they are close enough.
++  let bin = wasmTextToBinary(`(module
++    (memory (import "" "m") 3 3 shared)
++    (func (export "writer") (param $n i32) (local $i i32)
++      (loop $l
++        (local.set $i (i32.add (local.get $i) (i32.const 1)))
++        (i32.store (i32.const 0) (local.get $i))
++        (i32.atomic.store (i32.const ${FLAG}) (local.get $i))
++        (br_if $l (i32.lt_u (local.get $i) (local.get $n))))
++      (i32.atomic.store (i32.const ${DONE}) (i32.const 1)))
++    (func (export "reader") (result i32)
++      (local $before i32) (local $flag i32) (local $data i32) (local $bad i32)
++      (loop $l
++        (local.set $before (i32.atomic.load (i32.const ${FLAG})))
++        (local.set $flag ${cmpxchg})
++        (local.set $data (i32.load (i32.const 0)))
++        (if (i32.lt_u (i32.sub (i32.atomic.load (i32.const ${FLAG}))
++                               (local.get $before))
++                      (i32.const ${mask}))
++          (then
++            (local.set $flag
++              (i32.add (local.get $before)
++                       (i32.and (i32.sub (local.get $flag) (local.get $before))
++                                (i32.const ${mask}))))
++            (local.set $bad
++              (i32.add (local.get $bad)
++                       (i32.lt_u (local.get $data) (local.get $flag))))))
++        (br_if $l (i32.eqz (i32.atomic.load (i32.const ${DONE})))))
++      (local.get $bad)))`);
++
++  let mem = new WebAssembly.Memory({ initial: 3, maximum: 3, shared: true });
++  setSharedObject(mem);
++  evalInWorker(`
++    let bin = new Uint8Array([${bin}]);
++    let imports = { "": { m: getSharedObject() } };
++    let instance = new WebAssembly.Instance(new WebAssembly.Module(bin), imports);
++    instance.exports.writer(${ITERATIONS});
++  `);
++
++  let module = new WebAssembly.Module(bin);
++  let { reader } = new WebAssembly.Instance(module, { "": { m: mem } }).exports;
++  assertEq(reader(), 0, name);
++}
+diff --git a/js/src/jit-test/tests/wasm/atomic-negative-i32-address.js b/js/src/jit-test/tests/wasm/atomic-negative-i32-address.js
+new file mode 100644
+index 0000000000..b4d0b5dc38
+--- /dev/null
++++ b/js/src/jit-test/tests/wasm/atomic-negative-i32-address.js
+@@ -0,0 +1,36 @@
++// |jit-test| skip-if: !wasmThreadsEnabled()
++
++const oob = /index out of bounds/;
++
++for (const shared of ["", "shared"]) {
++  const { mem, rmw8, rmw32, rmw64, cmpxchg32, cmpxchg64, xchg16, xchg64, effect8 } =
++    wasmEvalText(`(module
++      (memory (export "mem") 5 5 ${shared})
++      (func (export "rmw8") (param i32) (result i64)
++        local.get 0 i64.const 1 i64.atomic.rmw8.or_u offset=71885)
++      (func (export "rmw32") (param i32) (result i32)
++        local.get 0 i32.const 1 i32.atomic.rmw.add offset=71888)
++      (func (export "rmw64") (param i32) (result i64)
++        local.get 0 i64.const 1 i64.atomic.rmw.xor offset=71888)
++      (func (export "cmpxchg32") (param i32) (result i32)
++        local.get 0 i32.const 0 i32.const 1 i32.atomic.rmw.cmpxchg offset=71888)
++      (func (export "cmpxchg64") (param i32) (result i64)
++        local.get 0 i64.const 0 i64.const 1 i64.atomic.rmw.cmpxchg offset=71888)
++      (func (export "xchg16") (param i32) (result i32)
++        local.get 0 i32.const 1 i32.atomic.rmw16.xchg_u offset=71888)
++      (func (export "xchg64") (param i32) (result i64)
++        local.get 0 i64.const 1 i64.atomic.rmw.xchg offset=71888)
++      (func (export "effect8") (param i32)
++        local.get 0 i32.const 1 i32.atomic.rmw8.or_u offset=71885 drop))`).exports;
++
++  const bytes = new Uint8Array(mem.buffer);
++  for (let i = 0; i < 50; i++) {
++    for (const f of [rmw8, rmw32, rmw64, cmpxchg32, cmpxchg64, xchg16, xchg64, effect8]) {
++      assertErrorMessage(() => f(-18992), WebAssembly.RuntimeError, oob);
++      assertErrorMessage(() => f(-0x80000000), WebAssembly.RuntimeError, oob);
++    }
++  }
++  for (let i = 0; i < bytes.length; i++) {
++    assertEq(bytes[i], 0);
++  }
++}
 diff --git a/js/src/jit-test/tests/wasm/atomicity.js b/js/src/jit-test/tests/wasm/atomicity.js
 index 34327ec957..ac15160833 100644
 --- a/js/src/jit-test/tests/wasm/atomicity.js
@@ -1173,6 +1371,45 @@ index 0000000000..0758a36ae3
 +}
 +assertTraps(() => m.ld32_far(8n));
 +assertTraps(() => m.st64(65528n, 1n));
+diff --git a/js/src/jit-test/tests/wasm/multi-value/stack-results-large-frame.js b/js/src/jit-test/tests/wasm/multi-value/stack-results-large-frame.js
+new file mode 100644
+index 0000000000..0c5016e5af
+--- /dev/null
++++ b/js/src/jit-test/tests/wasm/multi-value/stack-results-large-frame.js
+@@ -0,0 +1,33 @@
++// |jit-test| test-also=--wasm-compiler=baseline
++
++// A call with stack results whose arguments are spilled to the stack, made
++// from a frame so large that the results are out of reach of a 16-bit offset
++// from the frame pointer.
++
++const count = 12;
++const locals = 6000;
++const base = 1000n;
++
++const calleeResults =
++    Array.from({length: count}, (_, i) => base + BigInt(i) + BigInt(100 * i));
++
++let expected = calleeResults[count - 1];
++for (let i = count - 2; i >= 0; i--) {
++  expected = BigInt.asIntN(64, expected * 3n + calleeResults[i]);
++}
++
++const text = `(module
++  (func $callee (param ${"i64 ".repeat(count)}) (result ${"i64 ".repeat(count)})
++    ${calleeResults.map((_, i) =>
++        `(i64.add (local.get ${i}) (i64.const ${100 * i}))`).join("\n    ")})
++  (func (export "run") (param i64) (result i64)
++    (local ${"i64 ".repeat(locals)})
++    ${calleeResults.map((_, i) =>
++        `(i64.add (local.get 0) (i64.const ${i}))`).join("\n    ")}
++    call $callee
++    ${"(i64.mul (i64.const 3)) i64.add\n    ".repeat(count - 1)}))`;
++
++const {run} = wasmEvalText(text).exports;
++for (let i = 0; i < 20; i++) {
++  assertEq(run(base), expected);
++}
 diff --git a/js/src/jit-test/tests/wasm/profiling.js b/js/src/jit-test/tests/wasm/profiling.js
 index f4872b07cd..43e66f6cf7 100644
 --- a/js/src/jit-test/tests/wasm/profiling.js
@@ -1498,6 +1735,40 @@ index d12af6e6fb..335f831ff6 100644
  }
  
  // Library
+diff --git a/js/src/jit-test/tests/wasm/simd/lane-negative-i32-address.js b/js/src/jit-test/tests/wasm/simd/lane-negative-i32-address.js
+new file mode 100644
+index 0000000000..25a4dad4cc
+--- /dev/null
++++ b/js/src/jit-test/tests/wasm/simd/lane-negative-i32-address.js
+@@ -0,0 +1,28 @@
++// |jit-test| skip-if: !wasmSimdEnabled()
++
++const oob = /index out of bounds/;
++const { mem, st8, st32, st64, ld16, ld32, ld64 } = wasmEvalText(`(module
++  (memory (export "mem") 1)
++  (func (export "st8") (param i32)
++    (v128.store8_lane offset=16 0 (local.get 0) (v128.const i32x4 7 7 7 7)))
++  (func (export "st32") (param i32)
++    (v128.store32_lane offset=16 0 (local.get 0) (v128.const i32x4 7 7 7 7)))
++  (func (export "st64") (param i32)
++    (v128.store64_lane offset=16 0 (local.get 0) (v128.const i32x4 7 7 7 7)))
++  (func (export "ld16") (param i32) (result i32)
++    (i16x8.extract_lane_s 0 (v128.load16_lane offset=16 0 (local.get 0) (v128.const i32x4 0 0 0 0))))
++  (func (export "ld32") (param i32) (result i32)
++    (i32x4.extract_lane 0 (v128.load32_lane offset=16 0 (local.get 0) (v128.const i32x4 0 0 0 0))))
++  (func (export "ld64") (param i32) (result i64)
++    (i64x2.extract_lane 0 (v128.load64_lane offset=16 0 (local.get 0) (v128.const i32x4 0 0 0 0)))))`).exports;
++
++for (let i = 0; i < 50; i++) {
++  for (const f of [st8, st32, st64, ld16, ld32, ld64]) {
++    assertErrorMessage(() => f(-16), WebAssembly.RuntimeError, oob);
++    assertErrorMessage(() => f(-0x10000), WebAssembly.RuntimeError, oob);
++  }
++}
++const bytes = new Uint8Array(mem.buffer);
++for (let i = 0; i < bytes.length; i++) {
++  assertEq(bytes[i], 0);
++}
 diff --git a/js/src/jit-test/tests/wasm/simd/large-memory-lane-index-zero-extended.js b/js/src/jit-test/tests/wasm/simd/large-memory-lane-index-zero-extended.js
 new file mode 100644
 index 0000000000..a2a3f7b85f
@@ -1620,6 +1891,41 @@ index 0000000000..076e9a1480
 +assertEq(ran(ins.any), true);
 +assertEq(ran(ins.all), false);
 +assertEq(ran(ins.mask), true);
+diff --git a/js/src/jit-test/tests/wasm/simd/relaxed-min-max-input-live.js b/js/src/jit-test/tests/wasm/simd/relaxed-min-max-input-live.js
+new file mode 100644
+index 0000000000..f78fd690b4
+--- /dev/null
++++ b/js/src/jit-test/tests/wasm/simd/relaxed-min-max-input-live.js
+@@ -0,0 +1,29 @@
++// |jit-test| skip-if: !wasmSimdEnabled() || !wasmRelaxedSimdEnabled()
++
++const ins = wasmEvalText(`(module
++  (func (export "min32") (param f32 f32) (result i32) (local v128 v128)
++    (local.set 2 (f32x4.splat (local.get 0)))
++    (local.set 3 (f32x4.splat (local.get 1)))
++    (i32x4.extract_lane 0
++      (v128.xor (f32x4.relaxed_min (local.get 2) (local.get 3)) (local.get 2))))
++  (func (export "max32") (param f32 f32) (result i32) (local v128 v128)
++    (local.set 2 (f32x4.splat (local.get 0)))
++    (local.set 3 (f32x4.splat (local.get 1)))
++    (i32x4.extract_lane 0
++      (v128.xor (f32x4.relaxed_max (local.get 2) (local.get 3)) (local.get 2))))
++  (func (export "min64") (param f64 f64) (result i64) (local v128 v128)
++    (local.set 2 (f64x2.splat (local.get 0)))
++    (local.set 3 (f64x2.splat (local.get 1)))
++    (i64x2.extract_lane 0
++      (v128.xor (f64x2.relaxed_min (local.get 2) (local.get 3)) (local.get 2))))
++  (func (export "max64") (param f64 f64) (result i64) (local v128 v128)
++    (local.set 2 (f64x2.splat (local.get 0)))
++    (local.set 3 (f64x2.splat (local.get 1)))
++    (i64x2.extract_lane 0
++      (v128.xor (f64x2.relaxed_max (local.get 2) (local.get 3)) (local.get 2)))))`).exports;
++
++// The left operand is used again after the operation.
++assertEq(ins.min32(2, 1), 0x3f800000 ^ 0x40000000);
++assertEq(ins.max32(1, 2), 0x3f800000 ^ 0x40000000);
++assertEq(ins.min64(2, 1), 0x3ff0000000000000n ^ 0x4000000000000000n);
++assertEq(ins.max64(1, 2), 0x3ff0000000000000n ^ 0x4000000000000000n);
 diff --git a/js/src/jit-test/tests/wasm/simd/relaxed-min-max-operands-not-clobbered.js b/js/src/jit-test/tests/wasm/simd/relaxed-min-max-operands-not-clobbered.js
 new file mode 100644
 index 0000000000..03f5538c07
@@ -1655,6 +1961,37 @@ index 0000000000..03f5538c07
 +    assertDeepEq(Array.from(m.subarray(4 * n, 5 * n)), b);
 +  }
 +}
+diff --git a/js/src/jit-test/tests/wasm/simd/relaxed-nmadd-exact-zero.js b/js/src/jit-test/tests/wasm/simd/relaxed-nmadd-exact-zero.js
+new file mode 100644
+index 0000000000..e809f7bfbc
+--- /dev/null
++++ b/js/src/jit-test/tests/wasm/simd/relaxed-nmadd-exact-zero.js
+@@ -0,0 +1,25 @@
++// |jit-test| skip-if: !wasmSimdEnabled() || !wasmRelaxedSimdEnabled()
++
++const ins = wasmEvalText(`(module
++  (func (export "f32") (param f32 f32 f32) (result i32)
++    (i32x4.bitmask
++      (f32x4.relaxed_nmadd (f32x4.splat (local.get 0))
++                           (f32x4.splat (local.get 1))
++                           (f32x4.splat (local.get 2)))))
++  (func (export "f64") (param f64 f64 f64) (result i32)
++    (i64x2.bitmask
++      (f64x2.relaxed_nmadd (f64x2.splat (local.get 0))
++                           (f64x2.splat (local.get 1))
++                           (f64x2.splat (local.get 2)))))
++  (func (export "v") (param f64 f64 f64) (result f64)
++    (f64x2.extract_lane 1
++      (f64x2.relaxed_nmadd (f64x2.splat (local.get 0))
++                           (f64x2.splat (local.get 1))
++                           (f64x2.splat (local.get 2))))))`).exports;
++
++// -(1 * 1) + 1 is +0 whether or not the operation is fused.
++assertEq(ins.f32(1, 1, 1), 0);
++assertEq(ins.f64(1, 1, 1), 0);
++assertEq(ins.f32(2, 3, 5), 0b1111);
++assertEq(ins.v(2, 3, 5), -1);
++assertEq(ins.v(-2, 3, 5), 11);
 diff --git a/js/src/jit-test/tests/wasm/simd/unary-preserves-live-regs.js b/js/src/jit-test/tests/wasm/simd/unary-preserves-live-regs.js
 new file mode 100644
 index 0000000000..e148a3a593
@@ -1809,6 +2146,25 @@ index 0000000000..e148a3a593
 +       "i64x2.extend_high_i32x4_u", 4,
 +       [0x18,0x18,0x18,0x18,0x00,0x00,0x00,0x00,
 +        0x18,0x18,0x18,0x18,0x00,0x00,0x00,0x00]);
+diff --git a/js/src/jit-test/tests/wasm/udiv-input-live-after.js b/js/src/jit-test/tests/wasm/udiv-input-live-after.js
+new file mode 100644
+index 0000000000..92c50a2325
+--- /dev/null
++++ b/js/src/jit-test/tests/wasm/udiv-input-live-after.js
+@@ -0,0 +1,13 @@
++const { f, g } = wasmEvalText(`(module
++  (func (export "f") (param i32 i32) (result i32)
++    (i32.add (i32.div_u (local.get 0) (local.get 1))
++             (i32.div_s (i32.const 0x80000000) (local.get 1))))
++  (func (export "g") (param i32 i32) (result i32)
++    (i32.add (i32.rem_u (local.get 1) (local.get 0))
++             (i32.div_s (local.get 1) (i32.const -1)))))`).exports;
++
++for (let i = 0; i < 50; i++) {
++  assertErrorMessage(() => f(1, -1), WebAssembly.RuntimeError, /integer overflow/);
++  assertErrorMessage(() => g(3, 0x80000000 | 0), WebAssembly.RuntimeError, /integer overflow/);
++  assertEq(f(10, 3), 3 + ((0x80000000 | 0) / 3 | 0));
++}
 diff --git a/js/src/jit/Assembler.h b/js/src/jit/Assembler.h
 index 97c2e33762..cb72447766 100644
 --- a/js/src/jit/Assembler.h
@@ -1822,6 +2178,52 @@ index 97c2e33762..cb72447766 100644
  #elif defined(JS_CODEGEN_WASM32)
  #  include "jit/wasm32/Assembler-wasm32.h"
  #elif defined(JS_CODEGEN_NONE)
+diff --git a/js/src/jit/AtomicOp.h b/js/src/jit/AtomicOp.h
+index 1a5ff25334..fa2f930fa9 100644
+--- a/js/src/jit/AtomicOp.h
++++ b/js/src/jit/AtomicOp.h
+@@ -71,6 +71,18 @@ class MemoryBarrier {
+ 
+   // Standard sets of barriers for atomic loads and stores.
+   // See http://gee.cs.oswego.edu/dl/jmm/cookbook.html for more.
++#ifdef JS_CODEGEN_PPC64
++  // POWER is not multi-copy atomic, so a load needs a full barrier (sync) to be
++  // sequentially consistent, not only a store. Put the full barrier before the
++  // access, like the PPC64 ABI mapping of the C++ atomics, because JIT code and
++  // C++ code access the same memory: a C++ store has no full barrier after it.
++  static constexpr MemoryBarrier BeforeLoad() { return Full(); }
++  static constexpr MemoryBarrier AfterLoad() {
++    return MemoryBarrier{MembarLoadLoad, MembarLoadStore};
++  }
++  static constexpr MemoryBarrier BeforeStore() { return Full(); }
++  static constexpr MemoryBarrier AfterStore() { return None(); }
++#else
+   static constexpr MemoryBarrier BeforeLoad() {
+     return MemoryBarrier{MembarNobits};
+   }
+@@ -83,6 +95,7 @@ class MemoryBarrier {
+   static constexpr MemoryBarrier AfterStore() {
+     return MemoryBarrier{MembarStoreLoad};
+   }
++#endif
+ };
+ 
+ struct Synchronization {
+diff --git a/js/src/jit/BaselineCodeGen.cpp b/js/src/jit/BaselineCodeGen.cpp
+index 066fbe7d36..0246dbccce 100644
+--- a/js/src/jit/BaselineCodeGen.cpp
++++ b/js/src/jit/BaselineCodeGen.cpp
+@@ -7277,6 +7277,10 @@ bool BaselineInterpreterGenerator::emitInterpreterLoop() {
+   }
+ 
+   // Emit the table.
++#if defined(JS_CODEGEN_PPC64)
++  // The table must not be interrupted by a constant pool.
++  masm.flush();
++#endif
+   masm.haltingAlign(sizeof(void*));
+ 
+ #if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64) || \
 diff --git a/js/src/jit/BaselineIC.cpp b/js/src/jit/BaselineIC.cpp
 index 5f9d1454c4..22b86e49ee 100644
 --- a/js/src/jit/BaselineIC.cpp
@@ -1836,9 +2238,18 @@ index 5f9d1454c4..22b86e49ee 100644
    regs.take(ICStubReg);
  
 diff --git a/js/src/jit/CacheIRCompiler.cpp b/js/src/jit/CacheIRCompiler.cpp
-index 3d7059e752..1375206907 100644
+index 3d7059e752..972f057511 100644
 --- a/js/src/jit/CacheIRCompiler.cpp
 +++ b/js/src/jit/CacheIRCompiler.cpp
+@@ -4565,7 +4565,7 @@ bool CacheIRCompiler::emitGuardBoundFunctionIsConstructor(ObjOperandId objId) {
+     return false;
+   }
+ 
+-  Address flagsSlot(obj, BoundFunctionObject::offsetOfFlagsSlot());
++  Address flagsSlot(obj, BoundFunctionObject::offsetOfFlagsForJit32());
+   masm.branchTest32(Assembler::Zero, flagsSlot,
+                     Imm32(BoundFunctionObject::IsConstructorFlag),
+                     failure->label());
 @@ -10315,6 +10315,14 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
      liveRegs.add(ICTailCallReg);
  #endif
@@ -1875,7 +2286,7 @@ index 3d7059e752..1375206907 100644
  
    {
 diff --git a/js/src/jit/CodeGenerator.cpp b/js/src/jit/CodeGenerator.cpp
-index 3a6cf61c75..54a553b644 100644
+index 3a6cf61c75..1155c07d79 100644
 --- a/js/src/jit/CodeGenerator.cpp
 +++ b/js/src/jit/CodeGenerator.cpp
 @@ -2518,6 +2518,12 @@ static bool PrepareAndExecuteRegExp(MacroAssembler& masm, Register regexp,
@@ -1891,6 +2302,24 @@ index 3a6cf61c75..54a553b644 100644
    masm.passABIArg(temp2);
    masm.callWithABI(codePointer);
    masm.storeCallInt32Result(temp1);
+@@ -6967,7 +6973,7 @@ void JitRuntime::generateIonGenericCallBoundFunction(MacroAssembler& masm,
+                           vmCall);
+ 
+   Address targetSlot(calleeReg, BoundFunctionObject::offsetOfTargetSlot());
+-  Address flagsSlot(calleeReg, BoundFunctionObject::offsetOfFlagsSlot());
++  Address flagsSlot(calleeReg, BoundFunctionObject::offsetOfFlagsForJit32());
+   Address thisSlot(calleeReg, BoundFunctionObject::offsetOfBoundThisSlot());
+   Address firstInlineArgSlot(
+       calleeReg, BoundFunctionObject::offsetOfFirstInlineBoundArg());
+@@ -9911,7 +9917,7 @@ void CodeGenerator::visitGuardBoundFunctionIsConstructor(
+   Register obj = ToRegister(lir->object());
+ 
+   Label bail;
+-  Address flagsSlot(obj, BoundFunctionObject::offsetOfFlagsSlot());
++  Address flagsSlot(obj, BoundFunctionObject::offsetOfFlagsForJit32());
+   masm.branchTest32(Assembler::Zero, flagsSlot,
+                     Imm32(BoundFunctionObject::IsConstructorFlag), &bail);
+   bailoutFrom(&bail, lir->snapshot());
 diff --git a/js/src/jit/CodeGenerator.h b/js/src/jit/CodeGenerator.h
 index 59198885c3..c4c50040eb 100644
 --- a/js/src/jit/CodeGenerator.h
@@ -1995,10 +2424,10 @@ index af79da356e..58396f62ae 100644
  //
  // `FlushICache` will perform this for the thread that compiles the code, but
 diff --git a/js/src/jit/GenerateABIFunctionType.py b/js/src/jit/GenerateABIFunctionType.py
-index 04be10d1de..815427ec67 100644
+index 04be10d1de..fad374bd41 100644
 --- a/js/src/jit/GenerateABIFunctionType.py
 +++ b/js/src/jit/GenerateABIFunctionType.py
-@@ -538,6 +538,102 @@ def riscv64_simulator_dispatch(func_types):
+@@ -538,6 +538,97 @@ def riscv64_simulator_dispatch(func_types):
      return contents
  
  
@@ -2017,36 +2446,32 @@ index 04be10d1de..815427ec67 100644
 +    numFloatArgRegs = 13
 +    intRegIndex = 0
 +    floatRegIndex = 0
-+    stackOffset = 0
++    # A stack argument is in the parameter doubleword of its position.
 +    for i, arg in enumerate(func_type["args"]):
 +        if i != 0:
 +            contents += ", "
 +
 +        if arg == "General":
 +            if intRegIndex == numIntArgRegs:
-+                contents += f"sp_[{stackOffset}]"
-+                stackOffset += 1
++                contents += f"sp_[{i}]"
 +            else:
 +                contents += f"a{intRegIndex}_"
 +                intRegIndex += 1
 +        elif arg == "Int32":
 +            if intRegIndex == numIntArgRegs:
-+                contents += f"I32(sp_[{stackOffset}])"
-+                stackOffset += 1
++                contents += f"I32(sp_[{i}])"
 +            else:
 +                contents += f"I32(a{intRegIndex}_)"
 +                intRegIndex += 1
 +        elif arg == "Int64":
 +            if intRegIndex == numIntArgRegs:
-+                contents += f"sp_[{stackOffset}]"
-+                stackOffset += 1
++                contents += f"sp_[{i}]"
 +            else:
 +                contents += f"a{intRegIndex}_"
 +                intRegIndex += 1
 +        elif arg == "Float32":
 +            if floatRegIndex == numFloatArgRegs:
-+                contents += f"*mozilla::BitwiseCast<float*>(sp_[{stackOffset}])"
-+                stackOffset += 1
++                contents += f"mozilla::BitwiseCast<float>(uint32_t(sp_[{i}]))"
 +            else:
 +                contents += f"f{floatRegIndex}_s"
 +                floatRegIndex += 1
@@ -2055,8 +2480,7 @@ index 04be10d1de..815427ec67 100644
 +                intRegIndex += 1
 +        elif arg == "Float64":
 +            if floatRegIndex == numFloatArgRegs:
-+                contents += f"mozilla::BitwiseCast<double>(sp_[{stackOffset}])"
-+                stackOffset += 1
++                contents += f"mozilla::BitwiseCast<double>(sp_[{i}])"
 +            else:
 +                contents += f"f{floatRegIndex}_d"
 +                floatRegIndex += 1
@@ -2101,7 +2525,7 @@ index 04be10d1de..815427ec67 100644
  def main(c_out, yaml_path):
      func_types = load_yaml(yaml_path)
  
-@@ -581,4 +677,8 @@ def main(c_out, yaml_path):
+@@ -581,4 +672,8 @@ def main(c_out, yaml_path):
      contents += riscv64_simulator_dispatch(func_types)
      contents += "\n"
  
@@ -2126,14 +2550,21 @@ index 871f8a99b6..f40b86c804 100644
    MOZ_ASSERT(js::jit::CPUFlagsHaveBeenComputed());
  #endif
 diff --git a/js/src/jit/JitFrames.cpp b/js/src/jit/JitFrames.cpp
-index dee518d7c9..ff285e1dbf 100644
+index dee518d7c9..d3a2017d6c 100644
 --- a/js/src/jit/JitFrames.cpp
 +++ b/js/src/jit/JitFrames.cpp
-@@ -1846,7 +1846,12 @@ Value SnapshotIterator::allocationValue(const RValueAllocation& alloc,
+@@ -1843,10 +1843,19 @@ Value SnapshotIterator::allocationValue(const RValueAllocation& alloc,
+       return NullValue();
+ 
+     case RValueAllocation::DOUBLE_REG:
++#if defined(JS_CODEGEN_PPC64)
++      return DoubleValue(fromRegister<double>(alloc.fpuReg().asDouble()));
++#else
        return DoubleValue(fromRegister<double>(alloc.fpuReg()));
++#endif
  
      case RValueAllocation::FLOAT32_REG:
-+#if defined(JS_CODEGEN_PPC64) || defined(JS_CODEGEN_RISCV64)
++#if defined(JS_CODEGEN_PPC64)
 +      return Float32Value(
 +          float(fromRegister<double>(alloc.fpuReg().asDouble())));
 +#else
@@ -2142,19 +2573,6 @@ index dee518d7c9..ff285e1dbf 100644
  
      case RValueAllocation::FLOAT32_STACK:
        return Float32Value(ReadFrameFloat32Slot(fp_, alloc.stackOffset()));
-@@ -2653,7 +2658,12 @@ uintptr_t MachineState::read(Register reg) const {
- 
- template <typename T>
- T MachineState::read(FloatRegister reg) const {
-+#if defined(JS_CODEGEN_PPC64) || defined(JS_CODEGEN_RISCV64)
-+  // PPC64/RISCV64 always store FloatRegisters as 64-bit doubles.
-+  MOZ_RELEASE_ASSERT(reg.size() >= sizeof(T));
-+#else
-   MOZ_RELEASE_ASSERT(reg.size() == sizeof(T));
-+#endif
- 
- #if !defined(JS_CODEGEN_NONE) && !defined(JS_CODEGEN_WASM32)
-   if (state_.is<BailoutState>()) {
 diff --git a/js/src/jit/JitFrames.h b/js/src/jit/JitFrames.h
 index 908d070fca..8048fd58f9 100644
 --- a/js/src/jit/JitFrames.h
@@ -2201,7 +2619,7 @@ index 8653d73a35..55f1123205 100644
  #     error "Need to consider SIMD alignment on this target."
        // The following code may be of use if we need alignment checks on
 diff --git a/js/src/jit/LIR.h b/js/src/jit/LIR.h
-index cac3baca33..63f3cdb52f 100644
+index cac3baca33..9b8b9cd05f 100644
 --- a/js/src/jit/LIR.h
 +++ b/js/src/jit/LIR.h
 @@ -200,7 +200,7 @@ class LUse : public LAllocation {
@@ -2217,7 +2635,7 @@ index cac3baca33..63f3cdb52f 100644
    Type type() const { return (Type)((bits_ >> TYPE_SHIFT) & TYPE_MASK); }
  
    static bool isFloatRegCompatible(Type type, FloatRegister reg) {
-+#if defined(JS_CODEGEN_PPC64) || defined(JS_CODEGEN_RISCV64)
++#if defined(JS_CODEGEN_PPC64)
 +    if (type == FLOAT32 || type == DOUBLE) {
 +      return reg.isSingle() || reg.isDouble();
 +    }
@@ -2542,7 +2960,7 @@ index 7dcd3ed118..d995f7f847 100644
  #  include "jit/wasm32/MacroAssembler-wasm32-inl.h"
  #elif !defined(JS_CODEGEN_NONE)
 diff --git a/js/src/jit/MacroAssembler.cpp b/js/src/jit/MacroAssembler.cpp
-index e3e058a2e9..5c9c8d66da 100644
+index e3e058a2e9..56d8415eeb 100644
 --- a/js/src/jit/MacroAssembler.cpp
 +++ b/js/src/jit/MacroAssembler.cpp
 @@ -6147,7 +6147,7 @@ static void MoveDataBlock(MacroAssembler& masm, Register base, int32_t from,
@@ -2554,20 +2972,65 @@ index e3e058a2e9..5c9c8d66da 100644
    UseScratchRegisterScope temps(masm);
    Register scratch = temps.Acquire();
  #elif !defined(JS_CODEGEN_NONE)
-@@ -6333,6 +6333,12 @@ static void CollapseWasmFrameFast(MacroAssembler& masm,
+@@ -6191,6 +6191,8 @@ static ReturnCallTrampolineData MakeReturnCallTrampoline(MacroAssembler& masm) {
+ #if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64) || \
+     defined(JS_CODEGEN_RISCV64)
+     AutoForbidPoolsAndNops afp(&masm, 1);
++#elif defined(JS_CODEGEN_PPC64)
++    masm.enterNoPool(1);
+ #endif
  
- #ifdef JS_USE_LINK_REGISTER
-   // RA is already in its place, just move stack.
-+#  ifdef JS_CODEGEN_PPC64
-+  // PPC64's LR is not a GPR, so WasmTailCallRAScratchReg is a normal GPR
-+  // (r14). We must explicitly move it to LR so the callee's prologue
-+  // (pushReturnAddress) saves the correct return address.
-+  masm.xs_mtlr(tempForRA);
-+#  endif
-   masm.addToStackPtr(Imm32(framePushedAtStart + newArgDest));
+     // Build simple trampoline code: load the instance slot from the frame,
+@@ -6206,6 +6208,9 @@ static ReturnCallTrampolineData MakeReturnCallTrampoline(MacroAssembler& masm) {
+         WasmStackAlignment));
+ 
+     masm.wasmMarkCallAsSlow();
++#if defined(JS_CODEGEN_PPC64)
++    masm.leaveNoPool();
++#endif
+   }
+ 
+   masm.loadPtr(
+@@ -6226,6 +6231,14 @@ static ReturnCallTrampolineData MakeReturnCallTrampoline(MacroAssembler& masm) {
+   masm.append(wasm::CodeRangeUnwindInfo::UseFpLr, masm.currentOffset());
+   masm.addToStackPtr(Imm32(sizeof(wasm::Frame)));
+   masm.abiret();
++#elif defined(JS_CODEGEN_PPC64)
++  masm.loadPtr(Address(FramePointer, wasm::Frame::returnAddressOffset()), r0);
++  masm.xs_mtlr(r0);
++  masm.loadPtr(Address(FramePointer, wasm::Frame::callerFPOffset()),
++               FramePointer);
++  masm.append(wasm::CodeRangeUnwindInfo::UseFpLr, masm.currentOffset());
++  masm.addToStackPtr(Imm32(sizeof(wasm::Frame)));
++  masm.as_blr();
  #else
-   // Push RA to new frame: store RA, restore temp, and move stack.
-@@ -6481,6 +6487,12 @@ static void CollapseWasmFrameSlow(MacroAssembler& masm,
+   masm.pop(FramePointer);
+   masm.append(wasm::CodeRangeUnwindInfo::UseFp, masm.currentOffset());
+@@ -6300,6 +6313,11 @@ static void CollapseWasmFrameFast(MacroAssembler& masm,
+   masm.loadPtr(Address(FramePointer, wasm::Frame::callerFPOffset()), tempForFP);
+   masm.loadPtr(Address(FramePointer, wasm::Frame::returnAddressOffset()),
+                tempForRA);
++#ifdef JS_CODEGEN_PPC64
++  // PPC64's LR is not a GPR, so WasmTailCallRAScratchReg is a normal GPR
++  // (r14). The unwinder reads the return address from LR from here on.
++  masm.xs_mtlr(tempForRA);
++#endif
+   masm.append(wasm::CodeRangeUnwindInfo::RestoreFpRa, masm.currentOffset());
+   bool copyCallerSlot = oldSlotsAndStackArgBytes != newSlotsAndStackArgBytes;
+   if (copyCallerSlot) {
+@@ -6413,6 +6431,11 @@ static void CollapseWasmFrameSlow(MacroAssembler& masm,
+   masm.loadPtr(Address(FramePointer, wasm::Frame::callerFPOffset()), tempForFP);
+   masm.loadPtr(Address(FramePointer, wasm::Frame::returnAddressOffset()),
+                tempForRA);
++#ifdef JS_CODEGEN_PPC64
++  // PPC64's LR is not a GPR, so WasmTailCallRAScratchReg is a normal GPR
++  // (r14). The unwinder reads the return address from LR from here on.
++  masm.xs_mtlr(tempForRA);
++#endif
+   masm.append(wasm::CodeRangeUnwindInfo::RestoreFpRa, masm.currentOffset());
+   masm.loadPtr(
+       Address(FramePointer, newArgSrc + WasmCallerInstanceOffsetBeforeCall),
+@@ -6481,6 +6504,12 @@ static void CollapseWasmFrameSlow(MacroAssembler& masm,
  #ifdef JS_USE_LINK_REGISTER
    masm.freeStack(reserved);
    // RA is already in its place, just move stack.
@@ -2580,7 +3043,7 @@ index e3e058a2e9..5c9c8d66da 100644
    masm.addToStackPtr(Imm32(framePushedAtStart + newArgDest));
  #else
    // Push RA to new frame: store RA, restore temp, and move stack.
-@@ -8552,7 +8564,7 @@ void MacroAssembler::debugAssertCanonicalInt32(Register r) {
+@@ -8552,7 +8581,7 @@ void MacroAssembler::debugAssertCanonicalInt32(Register r) {
      breakpoint();
      bind(&ok);
  #    elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
@@ -2589,7 +3052,7 @@ index e3e058a2e9..5c9c8d66da 100644
      Label ok;
      UseScratchRegisterScope temps(*this);
      Register scratch = temps.Acquire();
-@@ -10597,6 +10609,15 @@ void MacroAssembler::orderedHashTableLookup(Register setOrMapObj,
+@@ -10597,6 +10626,15 @@ void MacroAssembler::orderedHashTableLookup(Register setOrMapObj,
    unboxInt32(Address(setOrMapObj, TableObject::offsetOfLiveCount()), temp1);
    branchTest32(Assembler::Zero, temp1, temp1, &notFound);
  
@@ -4655,10 +5118,10 @@ index 642829c070..3a883c596c 100644
  #  include "jit/wasm32/MoveEmitter-wasm32.h"
  #elif defined(JS_CODEGEN_NONE)
 diff --git a/js/src/jit/MoveResolver.cpp b/js/src/jit/MoveResolver.cpp
-index d2e1f12700..8e622407a0 100644
+index d2e1f12700..72daeacb42 100644
 --- a/js/src/jit/MoveResolver.cpp
 +++ b/js/src/jit/MoveResolver.cpp
-@@ -57,6 +57,22 @@ bool MoveResolver::addMove(const MoveOperand& from, const MoveOperand& to,
+@@ -57,6 +57,23 @@ bool MoveResolver::addMove(const MoveOperand& from, const MoveOperand& to,
                             MoveOp::Type type) {
    // Assert that we're not doing no-op moves.
    MOZ_ASSERT(!(from == to));
@@ -4674,7 +5137,8 @@ index d2e1f12700..8e622407a0 100644
 +  // kinds aliasing one physical register, and could be un-gated if another
 +  // such backend needs it, but it is scoped to PPC64 so move resolution on
 +  // tier-1 platforms is left unchanged.
-+  if (from.aliases(to)) {
++  if (from.isFloatReg() && to.isFloatReg() &&
++      from.floatReg().aliases(to.floatReg())) {
 +    return true;
 +  }
 +#endif
@@ -4834,10 +5298,10 @@ index 6e7710e6fb..6766d8063a 100644
          "riscv64/Architecture-riscv64.cpp",
 diff --git a/js/src/jit/ppc64/Architecture-ppc64.cpp b/js/src/jit/ppc64/Architecture-ppc64.cpp
 new file mode 100644
-index 0000000000..5632865556
+index 0000000000..261902009e
 --- /dev/null
 +++ b/js/src/jit/ppc64/Architecture-ppc64.cpp
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,230 @@
 +/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 + * vim: set ts=8 sts=2 et sw=2 tw=80:
 + * This Source Code Form is subject to the terms of the Mozilla Public
@@ -4855,6 +5319,10 @@ index 0000000000..5632865556
 +
 +namespace js {
 +namespace jit {
++
++static_assert(alignof(FloatRegisterSet) == alignof(uint64_t) &&
++                  alignof(LiveRegisterSet) == alignof(uint64_t),
++              "register sets can be stored at 8-byte boundaries");
 +
 +Registers::Code Registers::FromName(const char* name) {
 +  for (size_t i = 0; i < Total; i++) {
@@ -4973,9 +5441,11 @@ index 0000000000..5632865556
 +  // FORCE_POWER10 also implies FORCE_POWER9 — this matches what real-P10
 +  // silicon advertises in hwcap2 (both ARCH_3_00 and ARCH_3_1 bits set), so
 +  // we don't ask sim users to pass both vars separately.
++  // FORCE_POWER9 alone caps P10 silicon at the P9 paths.
 +  const char* forceP9 = getenv("MOZ_PPC64_FORCE_POWER9");
 +  if (forceP9 && forceP9[0] == '1') {
 +    sPOWER9Detected = true;
++    sPOWER10Detected = false;
 +  }
 +  const char* forceP10 = getenv("MOZ_PPC64_FORCE_POWER10");
 +  if (forceP10 && forceP10[0] == '1') {
@@ -5007,6 +5477,9 @@ index 0000000000..5632865556
 +  uint32_t flags = 0;
 +  if (sPOWER9Detected) {
 +    flags |= PPC64Flag_POWER9;
++  }
++  if (sPOWER10Detected) {
++    flags |= PPC64Flag_POWER10;
 +  }
 +  return flags;
 +}
@@ -5061,10 +5534,10 @@ index 0000000000..5632865556
 +}  // namespace js
 diff --git a/js/src/jit/ppc64/Architecture-ppc64.h b/js/src/jit/ppc64/Architecture-ppc64.h
 new file mode 100644
-index 0000000000..e014b87583
+index 0000000000..dea0f1ee5b
 --- /dev/null
 +++ b/js/src/jit/ppc64/Architecture-ppc64.h
-@@ -0,0 +1,580 @@
+@@ -0,0 +1,589 @@
 +/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 + * vim: set ts=8 sts=2 et sw=2 tw=80:
 + * This Source Code Form is subject to the terms of the Mozilla Public
@@ -5279,8 +5752,10 @@ index 0000000000..e014b87583
 +  // Eight bits: (invalid << 7) | (kind << 5) | encoding
 +  typedef uint8_t Code;
 +  typedef FPRegisterID Encoding;
-+  // 3 kinds × 32 regs = 96 bits needed. Use __uint128_t.
-+  typedef __uint128_t SetType;
++  // 3 kinds × 32 regs = 96 bits needed. Use __uint128_t, with the alignment
++  // of a uint64_t: register sets are members of objects that shared code
++  // places at 8-byte boundaries (the ICs in an IonScript, for one).
++  typedef __uint128_t SetType __attribute__((aligned(8)));
 +
 +  enum Kind : uint8_t { Double, Single, Simd128, NumTypes };
 +
@@ -5388,6 +5863,13 @@ index 0000000000..e014b87583
 +// [caller_SP+8], and may save TOC at [caller_SP+24]. Reserve 32 bytes
 +// (the minimum ELFv2 stack frame) as a shadow area for every ABI call.
 +static constexpr uint32_t ShadowStackSpace = 32;
++// The part of a caller's frame that precedes the parameter save area in the
++// native ABI.
++#if defined(_CALL_ELF) && _CALL_ELF == 1
++static constexpr uint32_t NativeLinkAreaSize = 48;
++#else
++static constexpr uint32_t NativeLinkAreaSize = 32;
++#endif
 +static const uint32_t SizeOfReturnAddressAfterCall = 0;
 +
 +// PPC64 branch instructions have a 26-bit signed offset field, giving a
@@ -5623,7 +6105,7 @@ index 0000000000..e014b87583
 +// must keep meaning the same set of features.
 +enum PPC64FeatureFlags : uint32_t {
 +  PPC64Flag_POWER9 = 1u << 0,
-+  // Future: PPC64Flag_POWER10 = 1u << 1, PPC64Flag_VSX4 = 1u << 2, ...
++  PPC64Flag_POWER10 = 1u << 1,
 +};
 +
 +uint32_t GetPPC64Flags();
@@ -5647,10 +6129,10 @@ index 0000000000..e014b87583
 +#endif /* jit_ppc64_Architecture_ppc64_h */
 diff --git a/js/src/jit/ppc64/Assembler-ppc64.cpp b/js/src/jit/ppc64/Assembler-ppc64.cpp
 new file mode 100644
-index 0000000000..023155cd2e
+index 0000000000..bb88a08852
 --- /dev/null
 +++ b/js/src/jit/ppc64/Assembler-ppc64.cpp
-@@ -0,0 +1,3200 @@
+@@ -0,0 +1,3255 @@
 +/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 + * vim: set ts=8 sts=2 et sw=2 tw=80:
 + * This Source Code Form is subject to the terms of the Mozilla Public
@@ -5661,6 +6143,8 @@ index 0000000000..023155cd2e
 +
 +#include "mozilla/DebugOnly.h"
 +#include "mozilla/Maybe.h"
++
++#include <algorithm>
 +
 +#include "gc/Marking.h"
 +#include "jit/AutoWritableJitCode.h"
@@ -5674,7 +6158,29 @@ index 0000000000..023155cd2e
 +
 +// ELFv2 ABI: 8 GPRs (r3-r10), 13 FPRs (f1-f13).
 +// FP arguments also consume a GPR slot per ELFv2 convention.
++// The native ABI gives every argument one doubleword of the parameter save
++// area, which follows the link area, whether or not the argument travels in a
++// register. An argument that is not in a register lives in its own doubleword,
++// so the first one is past the eight doublewords of the register arguments.
++ABIArg ABIArgGenerator::nextSystemStackArg(MIRType type) {
++  MOZ_ASSERT(systemSlotIndex_ > NumIntArgRegs);
++  uint32_t offset =
++      NativeLinkAreaSize + (systemSlotIndex_ - 1) * sizeof(uintptr_t);
++  systemHasStackArgs_ = true;
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++  // A single precision value is in the low-order word of its doubleword.
++  if (type == MIRType::Float32) {
++    offset += sizeof(uint32_t);
++  }
++#endif
++  return ABIArg(offset);
++}
++
 +ABIArg ABIArgGenerator::next(MIRType type) {
++  bool isSystem = kind_ == ABIKind::System;
++  if (isSystem && type != MIRType::Simd128) {
++    systemSlotIndex_++;
++  }
 +  switch (type) {
 +    case MIRType::Int32:
 +    case MIRType::Int64:
@@ -5683,6 +6189,10 @@ index 0000000000..023155cd2e
 +    case MIRType::WasmArrayData:
 +    case MIRType::StackResults: {
 +      if (intRegIndex_ >= NumIntArgRegs) {
++        if (isSystem) {
++          current_ = nextSystemStackArg(type);
++          break;
++        }
 +        current_ = ABIArg(stackOffset_);
 +        stackOffset_ += sizeof(uintptr_t);
 +        break;
@@ -5694,6 +6204,10 @@ index 0000000000..023155cd2e
 +    case MIRType::Float32:
 +    case MIRType::Double: {
 +      if (floatRegIndex_ == NumFloatArgRegs) {
++        if (isSystem) {
++          current_ = nextSystemStackArg(type);
++          break;
++        }
 +        current_ = ABIArg(stackOffset_);
 +        stackOffset_ += sizeof(double);
 +        break;
@@ -5729,6 +6243,13 @@ index 0000000000..023155cd2e
 +    }
 +    default:
 +      MOZ_CRASH("Unexpected argument type");
++  }
++  if (systemHasStackArgs_) {
++    // The parameter save area has a doubleword for every argument, including
++    // the ones passed in registers after a stack argument.
++    stackOffset_ = std::max(
++        stackOffset_,
++        NativeLinkAreaSize + systemSlotIndex_ * uint32_t(sizeof(uintptr_t)));
 +  }
 +  return current_;
 +}
@@ -6046,6 +6567,22 @@ index 0000000000..023155cd2e
 +BufferOffset Assembler::as_bcctr(DoubleCondition cond, CRegisterID cr,
 +                                 LinkBit lb) {
 +  return as_bcctr(computeConditionCode(cond, cr), lb);
++}
++
++uint32_t Assembler::conditionCodeInstructions(DoubleCondition op,
++                                              CRegisterID cr) {
++  if ((op & DoubleConditionUnordered) &&
++      (uint32_t(op) & BranchOptionMask) == BranchOnClear) {
++    return 1;
++  }
++  return crBit(cr, op) != crBit(cr, DoubleUnordered) ? 1 : 0;
++}
++
++uint32_t Assembler::conditionCodeInstructions(Condition op, CRegisterID cr) {
++  if (!(op & ConditionOnlyXER)) {
++    return 0;
++  }
++  return HasPOWER9() ? 1 : 3;
 +}
 +
 +// Condition code computation: turn DoubleCondition + CR into BO|BI.
@@ -8853,10 +9390,10 @@ index 0000000000..023155cd2e
 +}
 diff --git a/js/src/jit/ppc64/Assembler-ppc64.h b/js/src/jit/ppc64/Assembler-ppc64.h
 new file mode 100644
-index 0000000000..7b685f72b1
+index 0000000000..4824c19242
 --- /dev/null
 +++ b/js/src/jit/ppc64/Assembler-ppc64.h
-@@ -0,0 +1,2093 @@
+@@ -0,0 +1,2108 @@
 +/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 + * vim: set ts=8 sts=2 et sw=2 tw=80:
 + * This Source Code Form is subject to the terms of the Mozilla Public
@@ -9072,7 +9609,9 @@ index 0000000000..7b685f72b1
 +static constexpr Register ABINonArgReturnReg0 = r29;
 +static constexpr Register ABINonArgReturnReg1 = r30;
 +static constexpr Register ABINonVolatileReg = r14;
-+static constexpr Register ABINonArgReturnVolatileReg = r11;
++// r11 and r12 are the scratch registers the macro assembler hands out, so a
++// value kept in one of them would not survive a load or store that needs one.
++static constexpr Register ABINonArgReturnVolatileReg = r0;
 +
 +static constexpr FloatRegister ABINonArgDoubleReg{FloatRegisters::f14,
 +                                                  FloatRegisters::Double};
@@ -9141,6 +9680,8 @@ index 0000000000..7b685f72b1
 +      : ABIArgGeneratorShared(kind),
 +        intRegIndex_(0),
 +        floatRegIndex_(0),
++        systemSlotIndex_(0),
++        systemHasStackArgs_(false),
 +        current_() {
 +    // PPC64 ELFv2 ABI: the callee saves LR, CR, TOC into the caller's
 +    // frame (offsets 8, 16, 24 from caller SP). Reserve 32 bytes so that
@@ -9151,9 +9692,17 @@ index 0000000000..7b685f72b1
 +  ABIArg next(MIRType argType);
 +  ABIArg& current() { return current_; }
 +
++  // Whether a native call has arguments in the parameter save area.
++  bool hasSystemStackArgs() const { return systemHasStackArgs_; }
++
 + protected:
++  ABIArg nextSystemStackArg(MIRType type);
++
 +  unsigned intRegIndex_;
 +  unsigned floatRegIndex_;
++  // Number of parameter doublewords used so far by a native call.
++  unsigned systemSlotIndex_;
++  bool systemHasStackArgs_;
 +  ABIArg current_;
 +};
 +
@@ -10247,6 +10796,9 @@ index 0000000000..7b685f72b1
 +  // Branch instructions.
 +  uint16_t computeConditionCode(Condition op, CRegisterID cr = cr0);
 +  uint16_t computeConditionCode(DoubleCondition cond, CRegisterID cr = cr0);
++  static uint32_t conditionCodeInstructions(Condition op, CRegisterID cr = cr0);
++  static uint32_t conditionCodeInstructions(DoubleCondition cond,
++                                            CRegisterID cr = cr0);
 +  BufferOffset as_b(JOffImm26 off, BranchAddressType bat = RelativeBranch,
 +                    LinkBit lb = DontLinkB);
 +  BufferOffset as_b(int32_t off, BranchAddressType bat = RelativeBranch,
@@ -10952,10 +11504,10 @@ index 0000000000..7b685f72b1
 +#endif /* jit_ppc64_Assembler_ppc64_h */
 diff --git a/js/src/jit/ppc64/CodeGenerator-ppc64.cpp b/js/src/jit/ppc64/CodeGenerator-ppc64.cpp
 new file mode 100644
-index 0000000000..abfbea72d0
+index 0000000000..daaf1d739f
 --- /dev/null
 +++ b/js/src/jit/ppc64/CodeGenerator-ppc64.cpp
-@@ -0,0 +1,3999 @@
+@@ -0,0 +1,4042 @@
 +/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 + * vim: set ts=8 sts=2 et sw=2 tw=80:
 + * This Source Code Form is subject to the terms of the Mozilla Public
@@ -11147,6 +11699,8 @@ index 0000000000..abfbea72d0
 +void CodeGeneratorPPC64::visitOutOfLineTableSwitch(OutOfLineTableSwitch* ool) {
 +  MTableSwitch* mir = ool->mir();
 +
++  // The table must not be interrupted by a constant pool.
++  masm.flush();
 +  masm.haltingAlign(sizeof(void*));
 +  masm.bind(ool->jumpLabel());
 +  masm.addCodeLabel(*ool->jumpLabel());
@@ -11403,7 +11957,7 @@ index 0000000000..abfbea72d0
 +    if (lhs != dest) {
 +      masm.movePtr(lhs, dest);
 +    }
-+    masm.subPtr(Imm32(ToIntPtr(rhs)), dest);
++    masm.sub64(Imm64(ToIntPtr(rhs)), Register64(dest));
 +  } else {
 +    // as_subf(d, a, b) = b - a
 +    masm.as_subf(dest, ToRegister(rhs), lhs);
@@ -11741,8 +12295,14 @@ index 0000000000..abfbea72d0
 +    masm.branchPtr(Assembler::NotEqual, lhs, ImmWord(INT32_MIN),
 +                   &notMinOverflow);
 +    masm.branchPtr(Assembler::NotEqual, rhs, ImmWord(-1), &notMinOverflow);
-+    masm.move32(Imm32(0), dest);
-+    masm.jump(&done);
++    if (mir->canBeNegativeDividend() && !mir->isTruncated()) {
++      // The result is -0.
++      MOZ_ASSERT(mir->fallible());
++      bailout(ins->snapshot());
++    } else {
++      masm.move32(Imm32(0), dest);
++      masm.jump(&done);
++    }
 +    masm.bind(&notMinOverflow);
 +  }
 +
@@ -13162,6 +13722,7 @@ index 0000000000..abfbea72d0
 +      break;
 +    case Scalar::Uint32:
 +      masm.as_lwzx(ToRegister(output), HeapReg, scratch);
++      masm.as_extsw(ToRegister(output), ToRegister(output));
 +      break;
 +    case Scalar::Float64:
 +      masm.as_lfdx(ToFloatRegister(output), HeapReg, scratch);
@@ -13273,6 +13834,11 @@ index 0000000000..abfbea72d0
 +               "true expr input is reused for output");
 +    if (falseExpr->isGeneralReg()) {
 +      masm.moveIfZero(out, ToRegister(falseExpr), cond);
++    } else if (mirType == MIRType::WasmAnyRef) {
++      Label done;
++      masm.branchTest32(Assembler::NonZero, cond, cond, &done);
++      masm.loadPtr(ToAddress(falseExpr), out);
++      masm.bind(&done);
 +    } else {
 +      masm.cmp32Load32(Assembler::Zero, cond, cond, ToAddress(falseExpr), out);
 +    }
@@ -13616,11 +14182,34 @@ index 0000000000..abfbea72d0
 +}
 +
 +// Wasm Atomics
++
++// Atomic heap accesses address memory with an i32 base directly, so it must
++// be zero-extended for the access and restored to its canonical sign-extended
++// form afterwards.
++class MOZ_RAII WasmI32PtrZeroExtend {
++  MacroAssembler& masm_;
++  Register ptr_;
++  bool active_;
++
++ public:
++  WasmI32PtrZeroExtend(MacroAssembler& masm, MDefinition* base, Register ptr)
++      : masm_(masm), ptr_(ptr), active_(base->type() == MIRType::Int32) {
++    if (active_) {
++      masm_.move32ZeroExtendToPtr(ptr_, ptr_);
++    }
++  }
++  ~WasmI32PtrZeroExtend() {
++    if (active_) {
++      masm_.move32SignExtendToPtr(ptr_, ptr_);
++    }
++  }
++};
 +void CodeGenerator::visitWasmCompareExchangeHeap(
 +    LWasmCompareExchangeHeap* ins) {
 +  MWasmCompareExchangeHeap* mir = ins->mir();
 +  Register memoryBase = ToRegister(ins->memoryBase());
 +  Register ptrReg = ToRegister(ins->ptr());
++  WasmI32PtrZeroExtend zeroExtend(masm, ins->mir()->base(), ptrReg);
 +  BaseIndex srcAddr(memoryBase, ptrReg, TimesOne, mir->access().offset32());
 +
 +  Register oldval = ToRegister(ins->oldValue());
@@ -13637,6 +14226,7 @@ index 0000000000..abfbea72d0
 +  MWasmAtomicExchangeHeap* mir = ins->mir();
 +  Register memoryBase = ToRegister(ins->memoryBase());
 +  Register ptrReg = ToRegister(ins->ptr());
++  WasmI32PtrZeroExtend zeroExtend(masm, ins->mir()->base(), ptrReg);
 +  Register value = ToRegister(ins->value());
 +  BaseIndex srcAddr(memoryBase, ptrReg, TimesOne, mir->access().offset32());
 +
@@ -13654,6 +14244,7 @@ index 0000000000..abfbea72d0
 +  MWasmAtomicBinopHeap* mir = ins->mir();
 +  Register memoryBase = ToRegister(ins->memoryBase());
 +  Register ptrReg = ToRegister(ins->ptr());
++  WasmI32PtrZeroExtend zeroExtend(masm, ins->mir()->base(), ptrReg);
 +  Register valueTemp = ToTempRegisterOrInvalid(ins->temp0());
 +  Register offsetTemp = ToTempRegisterOrInvalid(ins->temp1());
 +  Register maskTemp = ToTempRegisterOrInvalid(ins->temp2());
@@ -13672,6 +14263,7 @@ index 0000000000..abfbea72d0
 +  MWasmAtomicBinopHeap* mir = ins->mir();
 +  Register memoryBase = ToRegister(ins->memoryBase());
 +  Register ptrReg = ToRegister(ins->ptr());
++  WasmI32PtrZeroExtend zeroExtend(masm, ins->mir()->base(), ptrReg);
 +  Register valueTemp = ToTempRegisterOrInvalid(ins->temp0());
 +  Register offsetTemp = ToTempRegisterOrInvalid(ins->temp1());
 +  Register maskTemp = ToTempRegisterOrInvalid(ins->temp2());
@@ -13685,6 +14277,7 @@ index 0000000000..abfbea72d0
 +void CodeGenerator::visitWasmCompareExchangeI64(LWasmCompareExchangeI64* lir) {
 +  Register memoryBase = ToRegister(lir->memoryBase());
 +  Register ptr = ToRegister(lir->ptr());
++  WasmI32PtrZeroExtend zeroExtend(masm, lir->mir()->base(), ptr);
 +  Register64 oldValue = ToRegister64(lir->oldValue());
 +  Register64 newValue = ToRegister64(lir->newValue());
 +  Register64 output = ToOutRegister64(lir);
@@ -13698,6 +14291,7 @@ index 0000000000..abfbea72d0
 +void CodeGenerator::visitWasmAtomicExchangeI64(LWasmAtomicExchangeI64* lir) {
 +  Register memoryBase = ToRegister(lir->memoryBase());
 +  Register ptr = ToRegister(lir->ptr());
++  WasmI32PtrZeroExtend zeroExtend(masm, lir->mir()->base(), ptr);
 +  Register64 value = ToRegister64(lir->value());
 +  Register64 output = ToOutRegister64(lir);
 +  uint32_t offset = lir->mir()->access().offset32();
@@ -13709,6 +14303,7 @@ index 0000000000..abfbea72d0
 +void CodeGenerator::visitWasmAtomicBinopI64(LWasmAtomicBinopI64* lir) {
 +  Register memoryBase = ToRegister(lir->memoryBase());
 +  Register ptr = ToRegister(lir->ptr());
++  WasmI32PtrZeroExtend zeroExtend(masm, lir->mir()->base(), ptr);
 +  Register64 value = ToRegister64(lir->value());
 +  Register64 output = ToOutRegister64(lir);
 +  Register64 temp = ToRegister64(lir->temp0());
@@ -16675,10 +17270,10 @@ index 0000000000..9c3519a7bb
 +#endif /* jit_ppc64_Lowering_ppc64_h */
 diff --git a/js/src/jit/ppc64/MacroAssembler-ppc64-inl.h b/js/src/jit/ppc64/MacroAssembler-ppc64-inl.h
 new file mode 100644
-index 0000000000..b3e8ff84e0
+index 0000000000..f667dd7702
 --- /dev/null
 +++ b/js/src/jit/ppc64/MacroAssembler-ppc64-inl.h
-@@ -0,0 +1,6204 @@
+@@ -0,0 +1,6214 @@
 +/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 + * vim: set ts=8 sts=2 et sw=2 tw=80:
 + * This Source Code Form is subject to the terms of the Mozilla Public
@@ -18324,7 +18919,13 @@ index 0000000000..b3e8ff84e0
 +                             Label* label) {
 +  UseScratchRegisterScope temps(asMasm());
 +  Register scratch = temps.Acquire();
-+  load8ZeroExtend(lhs, scratch);
++  bool isEqOrNe = (cond == Assembler::Equal) || (cond == Assembler::NotEqual);
++  bool isUnsigned = (cond & Assembler::ConditionUnsigned) != 0;
++  if (isEqOrNe || isUnsigned) {
++    load8ZeroExtend(lhs, scratch);
++  } else {
++    load8SignExtend(lhs, scratch);
++  }
 +  Condition c = ma_cmp(scratch, rhs, cond, true);
 +  ma_b(c, label);
 +}
@@ -20814,13 +21415,10 @@ index 0000000000..b3e8ff84e0
 +                                                FloatRegister dest,
 +                                                uint32_t shift) {
 +  // vsldoi(VRA, VRB, SH) extracts 16 bytes starting at byte SH of the
-+  // big-endian concatenation VRA||VRB. Endianness mapping for the Wasm
-+  // `v128.shuffle` right-shift-concat semantic:
++  // big-endian concatenation VRA||VRB, and Wasm byte i is big-endian byte
++  // 15 - i of the register:
 +  //   Wasm:  result[i] = (i + shift < 16) ? rhs[i + shift]
 +  //                                       : lhs[i + shift - 16]
-+  //   PPC LE: vsldoi(rhs, lhs, shift) produces exactly that — the LE byte
-+  //   layout reverses from BE, so passing (rhs, lhs, shift) here is the LE
-+  //   equivalent of (lhs, rhs, 16 - shift) on BE.
 +  MOZ_ASSERT(shift < 16);
 +  if (shift == 0) {
 +    moveSimd128(rhs, dest);
@@ -20830,7 +21428,7 @@ index 0000000000..b3e8ff84e0
 +  // Emit vsldoi directly on Simd128 regs (VRA = lhs = high part, VRB =
 +  // rhs = low part). The VMX emitter masks `& 31` internally to extract
 +  // the 5-bit VR field from the Simd128 encoding.
-+  as_vsldoi(dest, lhs, rhs, shift);
++  as_vsldoi(dest, lhs, rhs, 16 - shift);
 +}
 +
 +void MacroAssembler::leftShiftSimd128(Imm32 count, FloatRegister src,
@@ -20907,19 +21505,21 @@ index 0000000000..b3e8ff84e0
 +}
 +
 +void MacroAssembler::reverseInt16x8(FloatRegister src, FloatRegister dest) {
-+  const uint8_t lanes[] = {14, 15, 12, 13, 10, 11, 8, 9,
-+                           6,  7,  4,  5,  2,  3,  0, 1};
++  const uint8_t lanes[] = {1, 0, 3,  2,  5,  4,  7,  6,
++                           9, 8, 11, 10, 13, 12, 15, 14};
 +  shuffleInt8x16(lanes, src, src, dest);
 +}
 +
 +void MacroAssembler::reverseInt32x4(FloatRegister src, FloatRegister dest) {
-+  const uint8_t lanes[] = {12, 13, 14, 15, 8, 9, 10, 11,
-+                           4,  5,  6,  7,  0, 1, 2,  3};
++  const uint8_t lanes[] = {3,  2,  1, 0, 7,  6,  5,  4,
++                           11, 10, 9, 8, 15, 14, 13, 12};
 +  shuffleInt8x16(lanes, src, src, dest);
 +}
 +
 +void MacroAssembler::reverseInt64x2(FloatRegister src, FloatRegister dest) {
-+  as_xxpermdi(dest, src, src, 2);
++  const uint8_t lanes[] = {7,  6,  5,  4,  3,  2,  1, 0,
++                           15, 14, 13, 12, 11, 10, 9, 8};
++  shuffleInt8x16(lanes, src, src, dest);
 +}
 +
 +void MacroAssembler::swizzleInt8x16Relaxed(FloatRegister lhs, FloatRegister rhs,
@@ -22124,12 +22724,17 @@ index 0000000000..b3e8ff84e0
 +
 +void MacroAssembler::fnmaFloat32x4(FloatRegister src1, FloatRegister src2,
 +                                   FloatRegister srcDest) {
-+  as_xvnmsubasp(srcDest, src1, src2);
++  // xvnmsubasp negates the rounded result, which gives -0 for an exact zero.
++  ScratchSimd128Scope scratch(*this);
++  as_xvnegsp(scratch, src1);
++  as_xvmaddasp(srcDest, scratch, src2);
 +}
 +
 +void MacroAssembler::fnmaFloat64x2(FloatRegister src1, FloatRegister src2,
 +                                   FloatRegister srcDest) {
-+  as_xvnmsubadp(srcDest, src1, src2);
++  ScratchSimd128Scope scratch(*this);
++  as_xvnegdp(scratch, src1);
++  as_xvmaddadp(srcDest, scratch, src2);
 +}
 +
 +void MacroAssembler::minFloat32x4Relaxed(FloatRegister src,
@@ -22885,10 +23490,10 @@ index 0000000000..b3e8ff84e0
 +#endif /* jit_ppc64_MacroAssembler_ppc64_inl_h */
 diff --git a/js/src/jit/ppc64/MacroAssembler-ppc64.cpp b/js/src/jit/ppc64/MacroAssembler-ppc64.cpp
 new file mode 100644
-index 0000000000..0d4275924f
+index 0000000000..1c9dea53f5
 --- /dev/null
 +++ b/js/src/jit/ppc64/MacroAssembler-ppc64.cpp
-@@ -0,0 +1,3344 @@
+@@ -0,0 +1,3349 @@
 +/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 + * vim: set ts=8 sts=2 et sw=2 tw=80:
 + * This Source Code Form is subject to the terms of the Mozilla Public
@@ -23256,15 +23861,13 @@ index 0000000000..0d4275924f
 +  ScratchDoubleScope fpscratch(asMasm());
 +
 +  if (HasPOWER9()) {
-+    // P9 xsmaxjdp uses Java/JS semantics (ISA v3.0B): any NaN
-+    // is treated as "less than any number that is not a NaN", so
-+    // xsmaxjdp(input, 0) collapses {NaN, -Inf, ≤ 0} to 0 in one insn —
-+    // the "≤ 0 or NaN → 0" branch dance disappears.
++    // xsmaxjdp(input, 0) collapses {-Inf, ≤ 0} to 0 and propagates NaN.
 +    //
 +    // After the max, fctid (round-to-nearest-even per FPSCR default,
 +    // matches ECMA Uint8ClampedArray's round-half-to-even) saturates
-+    // out-of-int64 values to INT64_MAX. Remaining upper clamp
-+    // (output > 255 → 255) is one cmpdi + isel.
++    // out-of-int64 values to INT64_MAX and maps NaN to INT64_MIN. The upper
++    // clamp (output > 255 → 255) is one cmpdi + isel, and the final extsw
++    // turns the NaN result into 0.
 +    zeroDouble(fpscratch);
 +    as_xsmaxjdp(fpscratch, input, fpscratch);
 +    as_fctid(fpscratch, fpscratch);
@@ -23278,8 +23881,7 @@ index 0000000000..0d4275924f
 +  }
 +
 +  // POWER8 fallback: xsmaxjdp is unavailable, so filter NaN explicitly
-+  // before fctid. Per Power ISA, fctid maps NaN to INT64_MAX, which
-+  // would clamp to 255 instead of the spec-required 0.
++  // before fctid.
 +  Label positive, below255, done;
 +  zeroDouble(fpscratch);
 +  branchDouble(DoubleGreaterThan, input, fpscratch, &positive);
@@ -23824,8 +24426,11 @@ index 0000000000..0d4275924f
 +
 +CodeOffset MacroAssembler::wasmMarkedSlowCall(const wasm::CallSiteDesc& desc,
 +                                              const Register reg) {
++  // The marker has to be the instruction the call returns to.
++  m_buffer.enterNoPool(4);
 +  CodeOffset offset = call(desc, reg);
 +  wasmMarkCallAsSlow();
++  m_buffer.leaveNoPool();
 +  return offset;
 +}
 +
@@ -24960,8 +25565,14 @@ index 0000000000..0d4275924f
 +    masm.as_stwcx(newval, r0, scratch);
 +    masm.ma_b(Assembler::NotEqual, &again);
 +
-+    masm.memoryBarrierAfter(sync);
++    // The barrier is also needed when the comparison fails.
 +    masm.bind(&end);
++    masm.memoryBarrierAfter(sync);
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++    if (access && sameValue) {
++      masm.byteSwap32(output);
++    }
++#endif
 +    // lwarx zero-extends; sign-extend for 32-bit canonical form.
 +    masm.as_extsw(output, output);
 +
@@ -25019,9 +25630,9 @@ index 0000000000..0d4275924f
 +  }
 +  masm.ma_b(Assembler::NotEqual, &again);
 +
-+  masm.memoryBarrierAfter(sync);
-+
++  // The barrier is also needed when the comparison fails.
 +  masm.bind(&end);
++  masm.memoryBarrierAfter(sync);
 +}
 +
 +template <typename T>
@@ -25055,8 +25666,7 @@ index 0000000000..0d4275924f
 +  masm.as_stdcx(replace.reg, r0, scratch);
 +  masm.ma_b(Assembler::NotEqual, &tryAgain);
 +
-+  masm.memoryBarrierAfter(sync);
-+
++  // The barrier is also needed when the comparison fails.
 +  masm.bind(&exit);
 +}
 +
@@ -26235,10 +26845,10 @@ index 0000000000..0d4275924f
 +#endif
 diff --git a/js/src/jit/ppc64/MacroAssembler-ppc64.h b/js/src/jit/ppc64/MacroAssembler-ppc64.h
 new file mode 100644
-index 0000000000..1e88d768b7
+index 0000000000..d73190bcc5
 --- /dev/null
 +++ b/js/src/jit/ppc64/MacroAssembler-ppc64.h
-@@ -0,0 +1,2110 @@
+@@ -0,0 +1,2114 @@
 +/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 + * vim: set ts=8 sts=2 et sw=2 tw=80:
 + * This Source Code Form is subject to the terms of the Mozilla Public
@@ -26732,6 +27342,8 @@ index 0000000000..1e88d768b7
 +  // pld pc-relative on POWER10, addpcis + ld on POWER9. Callers must check
 +  // for POWER8 and pool inhibition themselves.
 +  BufferOffset loadFromPoolGPR64(Register dest, uint64_t value) {
++    // The POWER9 form loads through |dest|, and r0 reads as zero there.
++    MOZ_ASSERT(dest != r0);
 +    size_t slots = HasPOWER10() ? 3 : 2;
 +    uint32_t hint = (uint32_t(dest.code()) << 16) |
 +                    (uint32_t(PoolLoadGPR64) << 21) | 0xF0000000;
@@ -26909,13 +27521,10 @@ index 0000000000..1e88d768b7
 +      // instructions: POWER8 Overflow XER ops (3) + cror (1) + bc (1) for
 +      // the worst-case DoubleCondition+Overflow short path.
 +      m_buffer.enterNoPool(5);
-+      // For DoubleCondition, as_bc emits cror/crandc before the bc
-+      // instruction, advancing currentOffset() by 4. Account for this
-+      // in the offset calculation.
-+      int32_t crAdjust = 0;
-+      if constexpr (std::is_same_v<CondT, DoubleCondition>) {
-+        crAdjust = -(int32_t)sizeof(uint32_t);
-+      }
++      // as_bc may emit CR or XER instructions before the bc, so the
++      // displacement is relative to the bc itself.
++      int32_t crAdjust =
++          -int32_t(conditionCodeInstructions(cond) * sizeof(uint32_t));
 +      int32_t offset = label->offset() - currentOffset() + crAdjust;
 +      if (BOffImm16::IsInRange(offset)) {
 +        as_bc((int16_t)offset, cond);
@@ -28040,6 +28649,7 @@ index 0000000000..1e88d768b7
 +    }
 +    UseScratchRegisterScope temps(*this);
 +    Register scratch = temps.Acquire();
++    MOZ_ASSERT(src != scratch && address.base != scratch);
 +    movePtr(ImmWord(address.offset), scratch);
 +    return FaultingCodeOffset(as_stbx(src, address.base, scratch).getOffset());
 +  }
@@ -28075,6 +28685,7 @@ index 0000000000..1e88d768b7
 +    }
 +    UseScratchRegisterScope temps(*this);
 +    Register scratch = temps.Acquire();
++    MOZ_ASSERT(src != scratch && address.base != scratch);
 +    movePtr(ImmWord(address.offset), scratch);
 +    return FaultingCodeOffset(as_sthx(src, address.base, scratch).getOffset());
 +  }
@@ -28114,6 +28725,7 @@ index 0000000000..1e88d768b7
 +    }
 +    UseScratchRegisterScope temps(*this);
 +    Register scratch = temps.Acquire();
++    MOZ_ASSERT(src != scratch && address.base != scratch);
 +    movePtr(ImmWord(address.offset), scratch);
 +    return FaultingCodeOffset(as_stwx(src, address.base, scratch).getOffset());
 +  }
@@ -28196,6 +28808,7 @@ index 0000000000..1e88d768b7
 +  void storePtr(Register src, AbsoluteAddress dest) {
 +    UseScratchRegisterScope temps(*this);
 +    Register scratch = temps.Acquire();
++    MOZ_ASSERT(src != scratch);
 +    movePtr(ImmWord((uintptr_t)dest.addr), scratch);
 +    as_std(src, scratch, 0);
 +  }
@@ -28212,6 +28825,7 @@ index 0000000000..1e88d768b7
 +    }
 +    UseScratchRegisterScope temps(*this);
 +    Register scratch = temps.Acquire();
++    MOZ_ASSERT(src != scratch && address.base != scratch);
 +    movePtr(ImmWord(address.offset), scratch);
 +    return FaultingCodeOffset(as_stdx(src, address.base, scratch).getOffset());
 +  }
@@ -29021,10 +29635,10 @@ index 0000000000..ddf67342f8
 +#endif /* jit_ppc64_SharedICRegisters_ppc64_h */
 diff --git a/js/src/jit/ppc64/Simulator-ppc64.cpp b/js/src/jit/ppc64/Simulator-ppc64.cpp
 new file mode 100644
-index 0000000000..fb6c87ba27
+index 0000000000..08fefbf5ca
 --- /dev/null
 +++ b/js/src/jit/ppc64/Simulator-ppc64.cpp
-@@ -0,0 +1,7751 @@
+@@ -0,0 +1,7742 @@
 +/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 + * vim: set ts=8 sts=2 et sw=2 tw=80:
 + * This Source Code Form is subject to the terms of the Mozilla Public
@@ -35247,7 +35861,6 @@ index 0000000000..fb6c87ba27
 +    case 347: {
 +      // POWER9 XX2-form ops sharing XO=347; disambiguated by the 5-bit
 +      // A immediate (sim bits 20..16):
-+      //   A=0  -> xsxexpdp  (extract biased exponent into 11 LSBs of XT.dw0)
 +      //   A=16 -> xscvhpdp  (FP16 -> FP64)
 +      //   A=17 -> xscvdphp  (FP64 -> FP16)
 +      // Half placement: the FP16 value lives at LE bytes 8..9 of
@@ -35274,14 +35887,6 @@ index 0000000000..fb6c87ba27
 +        uint16_t h = (uint16_t)bb[8] | ((uint16_t)bb[9] << 8);
 +        double d = static_cast<double>(js::float16::fromRawBits(h));
 +        memcpy(out + 8, &d, 8);
-+      } else if (aImm == 0) {
-+        // xsxexpdp: read FP64 from LE bytes 8..15 of XB, extract biased
-+        // exponent (bits 1..11 of the IEEE-754 double = bits 52..62 of
-+        // the 64-bit pattern), place into XT.dw0 with rest zeroed.
-+        uint64_t bits = 0;
-+        for (int i = 0; i < 8; i++) bits |= uint64_t(bb[8 + i]) << (i * 8);
-+        uint64_t exp = (bits >> 52) & 0x7FF;
-+        for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)(exp >> (i * 8));
 +      } else {
 +        MOZ_CRASH_UNSAFE_PRINTF(
 +            "decodeVSX XO=347 with unexpected A=%u (instr 0x%08x)",
@@ -38087,30 +38692,31 @@ index 1067858e5b..5281a73c9c 100644
                                        Assembler::Condition cond) {
    // Skip past trivial blocks.
 diff --git a/js/src/jit/shared/IonAssemblerBufferWithConstantPools.h b/js/src/jit/shared/IonAssemblerBufferWithConstantPools.h
-index c0511322a6..4eeaaf72c8 100644
+index c0511322a6..f02e63b2d0 100644
 --- a/js/src/jit/shared/IonAssemblerBufferWithConstantPools.h
 +++ b/js/src/jit/shared/IonAssemblerBufferWithConstantPools.h
-@@ -103,7 +103,8 @@
- //
+@@ -104,6 +104,7 @@
  //   Write out the pool header which follows the guard branch.
  //
--// void Asm::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr)
-+// void Asm::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr,
-+//                                 size_t loadOffset)
+ // void Asm::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr)
++// (PPC64 takes a third size_t loadOffset argument.)
  //
  //   Re-encode a load of a constant pool entry after the location of the
  //   constant pool is known.
-@@ -1010,7 +1011,8 @@ struct AssemblerBufferWithConstantPools : public AssemblerBuffer<Inst> {
+@@ -1010,7 +1011,12 @@ struct AssemblerBufferWithConstantPools : public AssemblerBuffer<Inst> {
        // amount of math here, since the pool that we've made does not
        // actually reside there in memory.
        JitSpew(JitSpew_Pools, "Fixing entry %d offset to %zu", idx, codeOffset);
--      Asm::PatchConstantPoolLoad(inst, (uint8_t*)inst + codeOffset);
++#if defined(JS_CODEGEN_PPC64)
 +      Asm::PatchConstantPoolLoad(inst, (uint8_t*)inst + codeOffset,
 +                                 size_t(iter->getOffset()));
++#else
+       Asm::PatchConstantPoolLoad(inst, (uint8_t*)inst + codeOffset);
++#endif
      }
  
      // Reset everything to the state that it was in when we started.
-@@ -1026,6 +1028,10 @@ struct AssemblerBufferWithConstantPools : public AssemblerBuffer<Inst> {
+@@ -1026,6 +1032,10 @@ struct AssemblerBufferWithConstantPools : public AssemblerBuffer<Inst> {
      finishPool(SIZE_MAX);
    }
  
@@ -38147,7 +38753,7 @@ index 22becaf4ec..ff5294825e 100644
      DEFINES["WASM_SUPPORTS_HUGE_MEMORY"] = True
  
 diff --git a/js/src/jsapi-tests/testAssemblerBuffer.cpp b/js/src/jsapi-tests/testAssemblerBuffer.cpp
-index fbebe36b63..ac0d23cfa4 100644
+index fbebe36b63..7053186cdc 100644
 --- a/js/src/jsapi-tests/testAssemblerBuffer.cpp
 +++ b/js/src/jsapi-tests/testAssemblerBuffer.cpp
 @@ -409,7 +409,8 @@ struct TestAssembler {
@@ -38156,12 +38762,12 @@ index fbebe36b63..ac0d23cfa4 100644
  
 -  static void PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
 +  static void PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr,
-+                                    size_t loadOffset) {
++                                    size_t loadOffset = 0) {
      uint32_t* load = reinterpret_cast<uint32_t*>(loadAddr);
      uint32_t index = *load & 0xffff;
      MOZ_ASSERT(*load == Instr::PoolLoadIndex(index),
 diff --git a/js/src/jsapi-tests/testJitABIcalls.cpp b/js/src/jsapi-tests/testJitABIcalls.cpp
-index b5c03a47dd..f435223dbd 100644
+index b5c03a47dd..9b7eb4bb2a 100644
 --- a/js/src/jsapi-tests/testJitABIcalls.cpp
 +++ b/js/src/jsapi-tests/testJitABIcalls.cpp
 @@ -718,6 +718,11 @@ class JitABICall final : public jsapitest::RuntimeTest,
@@ -38175,6 +38781,37 @@ index b5c03a47dd..f435223dbd 100644
 +    regs.take(base);
  #else
  #  error "Unknown architecture!"
+ #endif
+@@ -761,6 +766,30 @@ class JitABICall final : public jsapitest::RuntimeTest,
+ 
+ ALL_FUNCTIONS(TEST_INSTANCE)
+ 
++// Signatures with more arguments than the native ABI passes in registers,
++// which no function listed above has. Stack arguments are not laid out the same
++// way by every backend (those of Apple's arm64 ABI are packed), so these are
++// limited to the one that has been checked.
++#if defined(JS_CODEGEN_PPC64) && !defined(JS_SIMULATOR)
++TEST_INSTANCE("many integer arguments",
++              int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
++                          int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))
++TEST_INSTANCE("many narrow integer arguments",
++              int32_t (*)(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t,
++                          int32_t, int32_t, int32_t, int32_t, int32_t, int32_t))
++TEST_INSTANCE("many mixed arguments",
++              int32_t (*)(void*, int32_t, float, float, int32_t, float, float,
++                          int32_t, float, int32_t, int32_t, int32_t, int32_t,
++                          void*))
++TEST_INSTANCE("many floating point arguments",
++              double (*)(double, float, double, float, double, float, double,
++                         float, double, float, double, float, double, float,
++                         double, float, int32_t, int64_t))
++TEST_INSTANCE("stack arguments before a register argument",
++              double (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
++                         int64_t, int64_t, int64_t, int64_t, double, float))
++#endif
++
+ #if MOZ_IS_GCC
+ #  pragma GCC diagnostic pop
  #endif
 diff --git a/js/src/jsapi-tests/testWasmReturnCalls.cpp b/js/src/jsapi-tests/testWasmReturnCalls.cpp
 index 4728f2404a..a07ddb2f21 100644
@@ -38300,7 +38937,7 @@ index 2325e6eb4a..8a1090e674 100644
  
  #ifdef DEBUG
 diff --git a/js/src/shell/jsshell.h b/js/src/shell/jsshell.h
-index c664a3f944..100dbc2a61 100644
+index c664a3f944..a3fb625fa6 100644
 --- a/js/src/shell/jsshell.h
 +++ b/js/src/shell/jsshell.h
 @@ -22,7 +22,8 @@
@@ -38309,7 +38946,7 @@ index c664a3f944..100dbc2a61 100644
  #if defined(JS_SIMULATOR_ARM) || defined(JS_SIMULATOR_MIPS64) || \
 -    defined(JS_SIMULATOR_ARM64) || defined(JS_SIMULATOR_LOONG64)
 +    defined(JS_SIMULATOR_ARM64) || defined(JS_SIMULATOR_LOONG64) || \
-+    defined(JS_SIMULATOR_RISCV64) || defined(JS_SIMULATOR_PPC64)
++    defined(JS_SIMULATOR_PPC64)
  #  define SINGLESTEP_PROFILING
  #endif
  
@@ -38385,6 +39022,26 @@ index 721ecff614..de7981aa6f 100644
  #else
  #  error "JS_SWEPT_CODE_PATTERN not defined for this platform"
  #endif
+diff --git a/js/src/vm/BoundFunctionObject.h b/js/src/vm/BoundFunctionObject.h
+index d47025c4c0..7db5ca7820 100644
+--- a/js/src/vm/BoundFunctionObject.h
++++ b/js/src/vm/BoundFunctionObject.h
+@@ -148,6 +148,15 @@ class BoundFunctionObject : public NativeObject {
+   static constexpr size_t offsetOfFlagsSlot() {
+     return getFixedSlotOffset(FlagsSlot);
+   }
++  // The payload word of the flags slot, for JIT code that reads the flags
++  // with a 32-bit load.
++  static constexpr size_t offsetOfFlagsForJit32() {
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++    return offsetOfFlagsSlot() + sizeof(int32_t);
++#else
++    return offsetOfFlagsSlot();
++#endif
++  }
+   static constexpr size_t offsetOfBoundThisSlot() {
+     return getFixedSlotOffset(BoundThisSlot);
+   }
 diff --git a/js/src/wasm/WasmAnyRef.h b/js/src/wasm/WasmAnyRef.h
 index 323eb78ecf..25eaaca8b9 100644
 --- a/js/src/wasm/WasmAnyRef.h
@@ -38947,7 +39604,7 @@ index 5f80177ab7..b432423d16 100644
    return 0;
  #else
 diff --git a/js/src/wasm/WasmFrameIter.cpp b/js/src/wasm/WasmFrameIter.cpp
-index cdda703269..1247e3c643 100644
+index cdda703269..8b711473e9 100644
 --- a/js/src/wasm/WasmFrameIter.cpp
 +++ b/js/src/wasm/WasmFrameIter.cpp
 @@ -670,6 +670,19 @@ static const unsigned PushedFP = 16;
@@ -38970,12 +39627,15 @@ index cdda703269..1247e3c643 100644
  #elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
  // Synthetic values to satisfy asserts and avoid compiler warnings.
  static const unsigned PushedRetAddr = 0;
-@@ -809,6 +822,17 @@ static void GenerateCallablePrologue(MacroAssembler& masm, uint32_t* entry) {
+@@ -809,6 +822,21 @@ static void GenerateCallablePrologue(MacroAssembler& masm, uint32_t* entry) {
      masm.moveStackPtrTo(FramePointer);
      MOZ_ASSERT_IF(!masm.oom(), SetFP == masm.currentOffset() - *entry);
    }
 +#elif defined(JS_CODEGEN_PPC64)
 +  {
++    // A constant pool must not split the sequence the unwinder decodes by
++    // offset.
++    masm.enterNoPool(4);
 +    *entry = masm.currentOffset();
 +
 +    masm.pushReturnAddress();
@@ -38984,11 +39644,12 @@ index cdda703269..1247e3c643 100644
 +    MOZ_ASSERT_IF(!masm.oom(), PushedFP == masm.currentOffset() - *entry);
 +    masm.moveStackPtrTo(FramePointer);
 +    MOZ_ASSERT_IF(!masm.oom(), SetFP == masm.currentOffset() - *entry);
++    masm.leaveNoPool();
 +  }
  #elif defined(JS_CODEGEN_ARM64)
    {
      // We do not use the PseudoStackPointer.  However, we may be called in a
-@@ -905,6 +929,38 @@ static void GenerateCallableEpilogue(MacroAssembler& masm, unsigned framePushed,
+@@ -905,6 +933,38 @@ static void GenerateCallableEpilogue(MacroAssembler& masm, unsigned framePushed,
      masm.jalr(zero, ra, 0);
      masm.nop();
    }
@@ -39008,7 +39669,7 @@ index cdda703269..1247e3c643 100644
 +  // and trip the post-condition assertion below. P9 routes FP constants
 +  // through the pool so flushes are more frequent than on P8 (the
 +  // assertion was historically silent on P8 but reproducible on P9 dbgopt).
-+  masm.enterNoPool(2);
++  masm.enterNoPool(3);
 +  poppedFP = masm.currentOffset();
 +
 +  // Move RA into LR BEFORE popping the Frame. If the order were addi/mtlr,
@@ -39021,23 +39682,34 @@ index cdda703269..1247e3c643 100644
 +  masm.xs_mtlr(js::jit::r0);
 +  masm.addToStackPtr(Imm32(sizeof(Frame)));
 +  *ret = masm.currentOffset();
-+  masm.leaveNoPool();
 +  masm.as_blr();
++  masm.leaveNoPool();
 +
  #elif defined(JS_CODEGEN_ARM64)
  
    // See comment at equivalent place in |GenerateCallablePrologue| above.
-@@ -1606,6 +1662,9 @@ void wasm::GenerateJitEntryPrologue(MacroAssembler& masm,
+@@ -1606,6 +1666,10 @@ void wasm::GenerateJitEntryPrologue(MacroAssembler& masm,
      AutoForbidPoolsAndNops afp(&masm, 10);
      offsets->begin = masm.currentOffset();
      masm.push(ra);
 +#elif defined(JS_CODEGEN_PPC64)
++    masm.enterNoPool(4);
 +    offsets->begin = masm.currentOffset();
 +    masm.pushReturnAddress();
  #elif defined(JS_CODEGEN_ARM64)
      AutoForbidPoolsAndNops afp(&masm,
                                 /* number of instructions in scope = */ 3);
-@@ -1657,6 +1716,20 @@ void wasm::GenerateJitEntryEpilogue(MacroAssembler& masm,
+@@ -1630,6 +1694,9 @@ void wasm::GenerateJitEntryPrologue(MacroAssembler& masm,
+ 
+     masm.moveStackPtrTo(FramePointer);
+     MOZ_ASSERT_IF(!masm.oom(), SetFP == masm.currentOffset() - offsets->begin);
++#if defined(JS_CODEGEN_PPC64)
++    masm.leaveNoPool();
++#endif
+   }
+ 
+   masm.setFramePushed(0);
+@@ -1657,6 +1724,22 @@ void wasm::GenerateJitEntryEpilogue(MacroAssembler& masm,
      masm.Ret(ARMRegister(lr, 64));
      masm.setFramePushed(0);
    }
@@ -39049,16 +39721,18 @@ index cdda703269..1247e3c643 100644
 +  masm.loadPtr(Address(StackPointer, Frame::returnAddressOffset()),
 +               js::jit::r0);
 +  masm.loadPtr(Address(StackPointer, Frame::callerFPOffset()), FramePointer);
++  masm.enterNoPool(3);
 +  poppedFP = masm.currentOffset();
 +
 +  masm.xs_mtlr(js::jit::r0);
 +  masm.addToStackPtr(Imm32(sizeof(Frame)));
 +  offsets->ret = masm.currentOffset();
 +  masm.as_blr();
++  masm.leaveNoPool();
  #else
    // Forbid pools for the same reason as described in GenerateCallablePrologue.
  #  if defined(JS_CODEGEN_ARM)
-@@ -2048,6 +2121,22 @@ bool js::wasm::StartUnwinding(const RegisterState& registers,
+@@ -2048,6 +2131,22 @@ bool js::wasm::StartUnwinding(const RegisterState& registers,
          fixedFP = fp;
          AssertMatchesCallSite(fixedPC, fixedFP);
        } else
@@ -39081,7 +39755,7 @@ index cdda703269..1247e3c643 100644
  #elif defined(JS_CODEGEN_ARM64)
        if (offsetFromEntry < SetFP || codeRange->isThunk()) {
          // On ARM64 we rely on register state instead of state saved on
-@@ -2099,6 +2188,35 @@ bool js::wasm::StartUnwinding(const RegisterState& registers,
+@@ -2099,6 +2198,35 @@ bool js::wasm::StartUnwinding(const RegisterState& registers,
          fixedPC = Frame::fromUntaggedWasmExitFP(sp)->returnAddress();
          fixedFP = fp;
          AssertMatchesCallSite(fixedPC, fixedFP);
@@ -39165,6 +39839,27 @@ index 2dafac73e9..07ffe150fc 100644
  
    MOZ_ASSERT(masm_->inliningContext().empty());
    MOZ_ASSERT(masm_->callSites().empty());
+diff --git a/js/src/wasm/WasmInstance.cpp b/js/src/wasm/WasmInstance.cpp
+index 3785a725ef..6dfc28c324 100644
+--- a/js/src/wasm/WasmInstance.cpp
++++ b/js/src/wasm/WasmInstance.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include "mozilla/CheckedInt.h"
+ #include "mozilla/DebugOnly.h"
++#include "mozilla/EndianUtils.h"
+ 
+ #include <algorithm>
+ #include <utility>
+@@ -447,6 +448,8 @@ static int32_t PerformWait(Instance* instance, uint32_t memoryIndex,
+   }
+ 
+   MOZ_ASSERT(byteOffset <= SIZE_MAX, "Bounds check is broken");
++  // The memory is little-endian and the wait compares against a native load.
++  value = mozilla::NativeEndian::swapToLittleEndian(value);
+   switch (atomics_wait_impl(cx, instance->sharedMemoryBuffer(memoryIndex),
+                             size_t(byteOffset), value, timeout)) {
+     case FutexThread::WaitResult::OK:
 diff --git a/js/src/wasm/WasmIonCompile.cpp b/js/src/wasm/WasmIonCompile.cpp
 index 506871280f..448c4e8a94 100644
 --- a/js/src/wasm/WasmIonCompile.cpp
@@ -39335,7 +40030,7 @@ index d6a5f9a62d..4d6dc5ab02 100644
    uintptr_t bottomGuardPagePhysicalStart = jitStackPhysicalEnd;
    uintptr_t headerPhysicalStart =
 diff --git a/js/src/wasm/WasmStubs.cpp b/js/src/wasm/WasmStubs.cpp
-index 85ef09d145..7ea07a57a0 100644
+index 85ef09d145..ed82a924e9 100644
 --- a/js/src/wasm/WasmStubs.cpp
 +++ b/js/src/wasm/WasmStubs.cpp
 @@ -646,8 +646,9 @@ static bool GenerateInterpEntry(MacroAssembler& masm, const FuncExport& fe,
@@ -39380,7 +40075,23 @@ index 85ef09d145..7ea07a57a0 100644
  #endif
        continue;
      }
-@@ -2689,6 +2700,28 @@ static const LiveRegisterSet RegsToPreserve(
+@@ -2608,6 +2619,15 @@ bool wasm::GenerateBuiltinThunk(MacroAssembler& masm, ABIFunctionType abiType,
+     Address src(FramePointer,
+                 offsetFromFPToCallerStackArgs + selfArgs->offsetFromArgBase());
+     Address dst(masm.getStackPointer(), callArgs->offsetFromArgBase());
++#ifdef JS_CODEGEN_PPC64
++    // Extend to the argument's doubleword, like the register arguments above.
++    if (selfArgs.mirType() == MIRType::Int32) {
++      masm.load32(src, scratch);
++      masm.move32ZeroExtendToPtr(scratch, scratch);
++      masm.storePtr(scratch, dst);
++      continue;
++    }
++#endif
+     StackCopy(masm, selfArgs.mirType(), scratch, src, dst);
+   }
+   // If selfArgs is done, callArgs must be done.
+@@ -2689,6 +2709,28 @@ static const LiveRegisterSet RegsToPreserve(
  #  ifdef ENABLE_WASM_SIMD
  #    error "high lanes of SIMD registers need to be saved too."
  #  endif
@@ -39410,10 +40121,10 @@ index 85ef09d145..7ea07a57a0 100644
  // We assume that traps do not happen while lr is live. This both ensures that
  // the size of RegsToPreserve is a multiple of 2 (preserving WasmStackAlignment)
 diff --git a/js/src/wasm/WasmSummarizeInsn.cpp b/js/src/wasm/WasmSummarizeInsn.cpp
-index 7bb4f4b7a7..4daf5bf957 100644
+index 7bb4f4b7a7..4ee9e4b278 100644
 --- a/js/src/wasm/WasmSummarizeInsn.cpp
 +++ b/js/src/wasm/WasmSummarizeInsn.cpp
-@@ -1731,6 +1731,177 @@ Maybe<TrapMachineInsn> SummarizeTrapInstruction(const uint8_t* insnAddr) {
+@@ -1731,6 +1731,190 @@ Maybe<TrapMachineInsn> SummarizeTrapInstruction(const uint8_t* insnAddr) {
    return Nothing();
  }
  
@@ -39492,8 +40203,10 @@ index 7bb4f4b7a7..4daf5bf957 100644
 +        return Some(TrapMachineInsn::Load8);
 +      case 279:  // lhzx
 +      case 343:  // lhax
++      case 813:  // lxsihzx
 +        return Some(TrapMachineInsn::Load16);
-+      case 23:  // lwzx
++      case 23:   // lwzx
++      case 341:  // lwax
 +        return Some(TrapMachineInsn::Load32);
 +      case 21:  // ldx
 +        return Some(TrapMachineInsn::Load64);
@@ -39512,6 +40225,7 @@ index 7bb4f4b7a7..4daf5bf957 100644
 +      case 215:  // stbx
 +        return Some(TrapMachineInsn::Store8);
 +      case 407:  // sthx
++      case 941:  // stxsihx
 +        return Some(TrapMachineInsn::Store16);
 +      case 151:  // stwx
 +        return Some(TrapMachineInsn::Store32);
@@ -39559,29 +40273,39 @@ index 7bb4f4b7a7..4daf5bf957 100644
 +  // (ensurePrefixedAlignment) guarantees the suffix is in the same block.
 +  if (majorOp == 1) {
 +    const uint32_t suffix = *(uint32_t*)(insnAddr + 4);
-+    const uint32_t suffixOp6 = suffix >> 26;          // 6-bit suffix op
-+    const uint32_t suffixOp5 = suffix >> 27;          // 5-bit suffix op (plxv/pstxv)
-+    switch (suffixOp6) {
-+      case 57:  // pld
-+        return Some(TrapMachineInsn::Load64);
-+      case 50:  // plfd
-+        return Some(TrapMachineInsn::Load64);
-+      case 48:  // plfs
-+        return Some(TrapMachineInsn::Load32);
-+      case 61:  // pstd
-+        return Some(TrapMachineInsn::Store64);
-+      case 54:  // pstfd
-+        return Some(TrapMachineInsn::Store64);
-+      case 52:  // pstfs
-+        return Some(TrapMachineInsn::Store32);
-+      default:
-+        break;
-+    }
-+    if (suffixOp5 == 25) {  // plxv
-+      return Some(TrapMachineInsn::Load128);
-+    }
-+    if (suffixOp5 == 27) {  // pstxv
-+      return Some(TrapMachineInsn::Store128);
++    const uint32_t suffixOp6 = suffix >> 26;  // 6-bit suffix op
++    const uint32_t suffixOp5 = suffix >> 27;  // 5-bit suffix op (plxv/pstxv)
++    // The prefix type tells the 8LS forms from the MLS forms, whose suffix
++    // opcodes overlap.
++    const uint32_t prefixType = (insn >> 24) & 3;
++    if (prefixType == 0) {
++      if (suffixOp5 == 25) {  // plxv
++        return Some(TrapMachineInsn::Load128);
++      }
++      if (suffixOp5 == 27) {  // pstxv
++        return Some(TrapMachineInsn::Store128);
++      }
++      switch (suffixOp6) {
++        case 57:  // pld
++          return Some(TrapMachineInsn::Load64);
++        case 61:  // pstd
++          return Some(TrapMachineInsn::Store64);
++        default:
++          break;
++      }
++    } else if (prefixType == 2) {
++      switch (suffixOp6) {
++        case 50:  // plfd
++          return Some(TrapMachineInsn::Load64);
++        case 48:  // plfs
++          return Some(TrapMachineInsn::Load32);
++        case 54:  // pstfd
++          return Some(TrapMachineInsn::Store64);
++        case 52:  // pstfs
++          return Some(TrapMachineInsn::Store32);
++        default:
++          break;
++      }
 +    }
 +  }
 +

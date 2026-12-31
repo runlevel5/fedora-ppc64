@@ -1,7 +1,7 @@
-From b48fbfcb7029e74dcb95a4c5dcb3bb328fcfbe16 Mon Sep 17 00:00:00 2001
+From a30788ef365e6a4415d8ef398f8f9ef50ba2582f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Sat, 31 Oct 2026 05:43:17 +1100
-Subject: [PATCH 19/26] Include <algorithm> in TestFontOverlapPrevention.cpp
+Subject: [PATCH 19/30] Include <algorithm> in TestFontOverlapPrevention.cpp
 
 GCC 16's libstdc++ no longer pulls std::find_if in through <vector> or
 <string>, so the gfx gtests fail to compile on Fedora 45. Main already
