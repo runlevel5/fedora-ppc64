@@ -1,7 +1,7 @@
-From 0283b447445f92525870e6a9bc60852a44d5326e Mon Sep 17 00:00:00 2001
+From 71ad0f932d8a3d236f8766cfc557237f60cf67a3 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Sat, 31 Oct 2026 00:40:36 +1100
-Subject: [PATCH 20/26] Enable encoding_rs SIMD on little-endian PowerPC
+Subject: [PATCH 20/30] Enable encoding_rs SIMD on little-endian PowerPC
 
 MOZ_RUST_SIMD, which turns on encoding_rs's simd-accel feature, was limited
 to aarch64, armv7, x86 and x86_64 by a 2019 allowlist. encoding_rs 0.8.40

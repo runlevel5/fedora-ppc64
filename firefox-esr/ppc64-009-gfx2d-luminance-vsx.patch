@@ -1,7 +1,7 @@
-From eaaa2177bf6bfb3aa5c485f7aa0f62dfbd005e85 Mon Sep 17 00:00:00 2001
+From c9b380310a8389bad1f51f8f84d18c58c9a84fc7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Sat, 31 Oct 2026 02:28:51 +1100
-Subject: [PATCH 17/26] Add a VSX path for the sRGB luminance mask on PowerPC
+Subject: [PATCH 17/30] Add a VSX path for the sRGB luminance mask on PowerPC
 
 DrawTarget::IntoLuminanceSource converts a B8G8R8A8 surface to an A8
 luminance mask; it had a NEON kernel and otherwise ran the scalar loop.
