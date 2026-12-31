@@ -1,7 +1,7 @@
-From 40b1fee27ee231e7be6de6503b14495748721660 Mon Sep 17 00:00:00 2001
+From 7c2c935aaa1427436b92dbe95247791f256f3fe9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Tue, 3 Nov 2026 16:19:24 +1100
-Subject: [PATCH 26/26] Enable Widevine EME on Linux ppc64
+Subject: [PATCH 26/30] Enable Widevine EME on Linux ppc64
 
 The x86_64 Widevine CDM is run through a native proxy CDM that forwards the
 Chromium CDM interface to a helper process under box64. Listing widevine in

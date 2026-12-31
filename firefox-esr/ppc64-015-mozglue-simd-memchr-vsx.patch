@@ -1,7 +1,7 @@
-From b9b8e94572bea0574c100b688867c8e7443f42d5 Mon Sep 17 00:00:00 2001
+From 201e381637f363010590d45f4c2d909d58c64de0 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
 Date: Sat, 31 Oct 2026 23:58:48 +1100
-Subject: [PATCH 24/26] Add a VSX path for the SIMD string search helpers on
+Subject: [PATCH 24/30] Add a VSX path for the SIMD string search helpers on
  PowerPC
 
 SIMD::memchr8/16/32/64 and memchr2x8/2x16 back String.prototype.indexOf,
