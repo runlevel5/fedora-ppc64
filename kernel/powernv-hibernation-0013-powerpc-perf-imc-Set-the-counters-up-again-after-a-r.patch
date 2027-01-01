@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
-Date: Fri, 1 Jan 2027 12:28:19 +1100
+Date: Sat, 2 Jan 2027 01:14:10 +1100
 Subject: [PATCH] powerpc/perf/imc: Set the counters up again after a resume
  from hibernation
 
@@ -17,21 +17,20 @@ write its counters into a page of the kernel that is not the counter
 page, which corrupts whatever is there, and a core_imc event reads
 nothing.
 
-Give the firmware the address again: from a syscore resume operation
-for the core of the CPU that resumes, which does not go offline, and for
-the other cores as their first CPU comes online. The syscore operation
-marks all cores for it, so that a core that comes online at any other
-time is left alone, as it was. opal_imc_counters_init() stops the
-counters, and the core of the CPU that resumes may have events using
-them: start them again.
+Mark every core from a syscore resume operation, and give the firmware
+the address again for a core that is marked: there, for the core of the
+CPU that resumes, which does not go offline, and for the other cores as
+their first CPU comes online. A core that comes online at any other time
+is left alone, as it was. opal_imc_counters_init() stops the counters,
+and the core of the CPU that resumes may have events using them, in
+core or in trace mode: start them again.
 
-A core that has had no CPU online since the resume stays marked, and so
-does one for which the firmware refused the address. core_imc_event_init()
-and thread_imc_event_add() start the counters of a core for its first
-event, and the first can do that for a CPU that is offline. Have them
-give the firmware the address first if the core is marked, under the
-lock that they start the counters under, and fail the event if the
-firmware refuses.
+A core stays marked while it has no CPU online, and when the firmware
+refuses the address. Nothing starts the counters of a marked core:
+core_imc_event_init(), which also runs for a CPU that is offline before
+the event is refused for that, tries again for a core that is online
+and fails the event otherwise; thread_imc_event_add() and
+trace_imc_event_add(), which run where tasks are switched, only fail.
 
 The nest counters are stopped by the firmware when it boots, and again
 by the kernel that loads the image. The node of the CPU that resumes
@@ -46,18 +45,20 @@ firmware what it has and start what is running.
 
 What this does not do:
 
-- If the firmware refuses the address, events of that core fail from
-  then on, and events that it had stop counting. The firmware tries
-  again the next time that a CPU of the core comes online or an event
-  is opened for it.
+- If the firmware refuses the address of a core, the events that the
+  core has stop counting, and new ones fail or do not count, until the
+  kernel has tried again with success: when the first CPU of the core
+  comes online after all of them were offline, or when a core_imc
+  event is opened for it while it has none.
 
 - If the firmware refuses to start the nest counters, a message is all
   there is, and the events of that node read nothing until all of them
   are closed.
 
 - An event on a CPU of another core than the one that resumes does not
-  count after the resume. That is not new: it is what happens to it
-  when the CPUs of its core go offline and come back at any other time.
+  count after the resume, and neither does a nest event on another
+  node. That is not new: it is what happens to them when the CPUs of
+  the core or the node go offline and come back at any other time.
 
 - A thread_imc or trace_imc event of the task that hibernates: LDBAR of
   the CPU that resumes has the value of the kernel that loaded the
@@ -68,11 +69,11 @@ What this does not do:
   sets the core up when the kernel first asks.
 
 - A nest event that is open across a resume from power off finds the
-  counters lower than it left them, since the firmware starts them from
-  zero, and what it reports for that time is wrong.
+  counters lower than it left them, and what it reports for that time
+  is wrong.
 
-On a Blackbird (POWER9, 8 cores, SMT4), with a core_imc event on all
-CPUs and a nest event open across a hibernation with the machine
+On a Blackbird (POWER9, 8 cores, SMT4, one chip), with a core_imc event
+on all CPUs and a nest event open across a hibernation with the machine
 powered off, and one core offline across it:
 
 - PDBAR of each core, read with getscom before and after. Without
@@ -80,9 +81,9 @@ powered off, and one core offline across it:
   after the resume than before (the eighth was given the same address
   by both kernels). With this, the 7 cores that were online have the
   address they had before. The core that was offline has the other
-  kernel's until an event is opened for one of its CPUs, which fails
-  as it did before because the CPU is offline, and has its own after
-  that. Brought online then, it counts.
+  kernel's, also after an event was opened for one of its CPUs, which
+  fails as it did before because the CPU is offline, and its own once
+  it is brought online. It counts then.
 
 - The nest event: without the nest part of this it read 0 in every
   interval after the resume, and so did a second one opened while it
@@ -93,18 +94,35 @@ powered off, and one core offline across it:
   jump in what it reports, and events started after the resume count
   on all 8 cores.
 
-The same through a resume in place, with an earlier version of this
-that did not yet give the address from core_imc_event_init() and
-thread_imc_event_add().
+And through two resumes in place with a trace_imc event open on all
+CPUs: the register that enables the counters of the core of the CPU
+that resumes reads the same after the resume as before, enabled. With
+an earlier version that did not look at trace mode the event had no
+samples after the resume.
 
 All lines that this adds ran in that, but those for a firmware call
-that fails. thread_imc_event_add() did not meet a core that was marked.
+that fails and those that fail an event for a marked core where tasks
+are switched. Not tested: more than one chip.
 ---
- arch/powerpc/perf/imc-pmu.c | 130 ++++++++++++++++++++++++++++++++++--
- 1 file changed, 126 insertions(+), 4 deletions(-)
+ arch/powerpc/include/asm/imc-pmu.h |   2 +
+ arch/powerpc/perf/imc-pmu.c        | 148 +++++++++++++++++++++++++++++
+ 2 files changed, 150 insertions(+)
 
+diff --git a/arch/powerpc/include/asm/imc-pmu.h b/arch/powerpc/include/asm/imc-pmu.h
+index a656635df386..15cca8b92224 100644
+--- a/arch/powerpc/include/asm/imc-pmu.h
++++ b/arch/powerpc/include/asm/imc-pmu.h
+@@ -140,6 +140,8 @@ struct imc_pmu_ref {
+ 	spinlock_t lock;
+ 	unsigned int id;
+ 	int refc;
++	/* Core IMC: the firmware has to be given the counter page again */
++	bool stale;
+ };
+ 
+ /*
 diff --git a/arch/powerpc/perf/imc-pmu.c b/arch/powerpc/perf/imc-pmu.c
-index a9f8464997a2..333804e5062d 100644
+index a9f8464997a2..766ae4b6907e 100644
 --- a/arch/powerpc/perf/imc-pmu.c
 +++ b/arch/powerpc/perf/imc-pmu.c
 @@ -15,6 +15,7 @@
@@ -115,15 +133,23 @@ index a9f8464997a2..333804e5062d 100644
  
  /* Nest IMC data structures and variables */
  
-@@ -447,6 +448,40 @@ static int ppc_nest_imc_cpu_online(unsigned int cpu)
+@@ -33,6 +34,7 @@ static int nest_pmus;
+ 
+ static cpumask_t core_imc_cpumask;
+ static struct imc_pmu_ref *core_imc_refc;
++static bool core_imc_syscore_registered;
+ static struct imc_pmu *core_imc_pmu;
+ 
+ /* Thread IMC data structures and variables */
+@@ -447,6 +449,39 @@ static int ppc_nest_imc_cpu_online(unsigned int cpu)
  	return 0;
  }
  
 +/*
 + * The firmware stops the nest counters when it boots, and so does the kernel
 + * that loads a hibernation image. The node of the CPU that resumes keeps its
-+ * count of events through that: start its counters again if it has any.
-+ * Nodes without a CPU online have no events.
++ * count of events through that: start its counters again if it has any. The
++ * other nodes have no CPU online, and lost their events with the last one.
 + */
 +static void nest_imc_syscore_resume(void *data)
 +{
@@ -141,8 +167,7 @@ index a9f8464997a2..333804e5062d 100644
 +	spin_unlock(&ref->lock);
 +
 +	if (rc)
-+		pr_err("nest-imc: Unable to start the counters again after hibernation: %d\n",
-+		       rc);
++		pr_err("nest-imc: Unable to start the counters again: %d\n", rc);
 +}
 +
 +static const struct syscore_ops nest_imc_syscore_ops = {
@@ -156,94 +181,111 @@ index a9f8464997a2..333804e5062d 100644
  static int nest_pmu_cpumask_init(void)
  {
  	return cpuhp_setup_state(CPUHP_AP_PERF_POWERPC_NEST_IMC_ONLINE,
-@@ -643,6 +678,62 @@ static bool is_core_imc_mem_inited(int cpu)
+@@ -626,6 +661,8 @@ static int core_imc_mem_init(int cpu, int size)
+ 	if (rc) {
+ 		free_pages((u64)mem_info->vbase, get_order(size));
+ 		mem_info->vbase = NULL;
++	} else {
++		core_imc_refc[core_id].stale = false;
+ 	}
+ 
+ 	return rc;
+@@ -643,9 +680,59 @@ static bool is_core_imc_mem_inited(int cpu)
  	return true;
  }
  
-+/*
-+ * CPUs of cores that have what the kernel that loaded a hibernation image
-+ * gave the firmware, or may have.
-+ */
-+static cpumask_t core_imc_stale_cpumask;
++/* Does the core have the counter page of another kernel, or may it have? */
++static bool core_imc_stale(int core_id)
++{
++	return core_imc_syscore_registered && core_imc_refc[core_id].stale;
++}
 +
 +/*
-+ * If the core of @cpu has the address of the counter page of the kernel
-+ * that loaded a hibernation image, and so has the firmware, which puts it
-+ * back after a deep stop state, give both the address of this kernel's
-+ * page. That stops the counters of the core. Nothing may start them while
-+ * this fails: the core would write to a page that is not its counter page.
++ * After a resume from hibernation the core of @cpu has the address of the
++ * counter page of the kernel that loaded the image, and so has the firmware,
++ * which puts it back after a deep stop state. Give both the address of this
++ * kernel's page. That stops the counters of the core: start them again if
++ * events are using them.
++ *
++ * Until this has worked nothing may start the counters of the core, which
++ * would write to a page that is not its counter page.
 + *
 + * Called with the lock of the core's imc_pmu_ref held.
 + */
-+static int core_imc_mem_reinit_locked(int cpu)
++static int core_imc_mem_reinit(int cpu)
 +{
-+	int first = cpu_first_thread_sibling(cpu);
-+	struct imc_mem_info *mem_info;
-+	int i, rc;
++	int core_id = cpu / threads_per_core;
++	int hwcpu = get_hard_smp_processor_id(cpu);
++	struct imc_pmu_ref *ref = &core_imc_refc[core_id];
++	int rc;
 +
-+	if (!cpumask_test_cpu(cpu, &core_imc_stale_cpumask))
++	if (!ref->stale)
 +		return 0;
 +
-+	mem_info = &core_imc_pmu->mem_info[cpu / threads_per_core];
-+
 +	rc = opal_imc_counters_init(OPAL_IMC_COUNTERS_CORE,
-+				    __pa((void *)mem_info->vbase),
-+				    get_hard_smp_processor_id(cpu));
++				    __pa((void *)core_imc_pmu->mem_info[core_id].vbase),
++				    hwcpu);
 +	if (rc) {
-+		pr_err("core-imc: Unable to set up the counters of cpu %d again after hibernation: %d\n",
++		pr_err("core-imc: Unable to set up the counters of cpu %d again: %d\n",
 +		       cpu, rc);
-+		return rc;
++		return -EIO;
 +	}
++	ref->stale = false;
 +
-+	for (i = first; i < first + threads_per_core; i++)
-+		cpumask_clear_cpu(i, &core_imc_stale_cpumask);
++	if (ref->refc)
++		rc = opal_imc_counters_start(OPAL_IMC_COUNTERS_CORE, hwcpu);
++	else if (trace_imc_refc && trace_imc_refc[core_id].refc)
++		rc = opal_imc_counters_start(OPAL_IMC_COUNTERS_TRACE, hwcpu);
++	if (rc)
++		pr_err("core-imc: Unable to start the counters of cpu %d again: %d\n",
++		       cpu, rc);
 +
 +	return 0;
-+}
-+
-+/* The same, and start the counters again if events are using them */
-+static void core_imc_mem_reinit(int cpu)
-+{
-+	struct imc_pmu_ref *ref = &core_imc_refc[cpu / threads_per_core];
-+
-+	spin_lock(&ref->lock);
-+	if (cpumask_test_cpu(cpu, &core_imc_stale_cpumask) &&
-+	    !core_imc_mem_reinit_locked(cpu) && ref->refc &&
-+	    opal_imc_counters_start(OPAL_IMC_COUNTERS_CORE,
-+				    get_hard_smp_processor_id(cpu)))
-+		pr_err("core-imc: Unable to start the counters of cpu %d again after hibernation\n",
-+		       cpu);
-+	spin_unlock(&ref->lock);
 +}
 +
  static int ppc_core_imc_cpu_online(unsigned int cpu)
  {
  	const struct cpumask *l_cpumask;
-@@ -661,6 +752,8 @@ static int ppc_core_imc_cpu_online(unsigned int cpu)
++	struct imc_pmu_ref *ref;
+ 	int ret = 0;
+ 
+ 	/* Get the cpumask for this core */
+@@ -661,6 +748,11 @@ static int ppc_core_imc_cpu_online(unsigned int cpu)
  			pr_info("core_imc memory allocation for cpu %d failed\n", cpu);
  			return ret;
  		}
 +	} else {
++		ref = &core_imc_refc[cpu / threads_per_core];
++		spin_lock(&ref->lock);
 +		core_imc_mem_reinit(cpu);
++		spin_unlock(&ref->lock);
  	}
  
  	/* set the cpu in the mask */
-@@ -731,6 +824,28 @@ static int ppc_core_imc_cpu_offline(unsigned int cpu)
+@@ -731,6 +823,36 @@ static int ppc_core_imc_cpu_offline(unsigned int cpu)
  	return 0;
  }
  
 +/*
-+ * The cores of the other CPUs are seen to as they come online. The core of
-+ * the CPU that resumes does not: do it here.
++ * A resume from hibernation: mark every core. The cores of the other CPUs
++ * are set up again when their first CPU comes online. The core of the CPU
++ * that resumes does not go offline: set it up here.
 + */
 +static void core_imc_syscore_resume(void *data)
 +{
++	int i, nr_cores = DIV_ROUND_UP(num_possible_cpus(), threads_per_core);
 +	int cpu = smp_processor_id();
++	struct imc_pmu_ref *ref = &core_imc_refc[cpu / threads_per_core];
 +
-+	cpumask_copy(&core_imc_stale_cpumask, cpu_possible_mask);
++	for (i = 0; i < nr_cores; i++)
++		core_imc_refc[i].stale = true;
 +
-+	if (is_core_imc_mem_inited(cpu))
-+		core_imc_mem_reinit(cpu);
++	if (!is_core_imc_mem_inited(cpu))
++		return;
++
++	spin_lock(&ref->lock);
++	core_imc_mem_reinit(cpu);
++	spin_unlock(&ref->lock);
 +}
 +
 +static const struct syscore_ops core_imc_syscore_ops = {
@@ -257,32 +299,48 @@ index a9f8464997a2..333804e5062d 100644
  static int core_imc_pmu_cpumask_init(void)
  {
  	return cpuhp_setup_state(CPUHP_AP_PERF_POWERPC_CORE_IMC_ONLINE,
-@@ -854,8 +969,10 @@ static int core_imc_event_init(struct perf_event *event)
+@@ -854,6 +976,18 @@ static int core_imc_event_init(struct perf_event *event)
  	 */
  	spin_lock(&ref->lock);
  	if (ref->refc == 0) {
--		rc = opal_imc_counters_start(OPAL_IMC_COUNTERS_CORE,
--					     get_hard_smp_processor_id(event->cpu));
-+		rc = core_imc_mem_reinit_locked(event->cpu);
-+		if (!rc)
-+			rc = opal_imc_counters_start(OPAL_IMC_COUNTERS_CORE,
-+						     get_hard_smp_processor_id(event->cpu));
++		if (ref->stale) {
++			/*
++			 * A core without a CPU online is set up again when
++			 * one comes online.
++			 */
++			rc = cpu_online(event->cpu) ?
++				core_imc_mem_reinit(event->cpu) : -ENODEV;
++			if (rc) {
++				spin_unlock(&ref->lock);
++				return rc;
++			}
++		}
+ 		rc = opal_imc_counters_start(OPAL_IMC_COUNTERS_CORE,
+ 					     get_hard_smp_processor_id(event->cpu));
  		if (rc) {
- 			spin_unlock(&ref->lock);
- 			pr_err("core-imc: Unable to start the counters for core %d\n",
-@@ -1143,8 +1260,9 @@ static int thread_imc_event_add(struct perf_event *event, int flags)
+@@ -1143,6 +1277,10 @@ static int thread_imc_event_add(struct perf_event *event, int flags)
  
  	spin_lock(&ref->lock);
  	if (ref->refc == 0) {
--		if (opal_imc_counters_start(OPAL_IMC_COUNTERS_CORE,
--		    get_hard_smp_processor_id(smp_processor_id()))) {
-+		if (core_imc_mem_reinit_locked(smp_processor_id()) ||
-+		    opal_imc_counters_start(OPAL_IMC_COUNTERS_CORE,
-+					    get_hard_smp_processor_id(smp_processor_id()))) {
++		if (ref->stale) {
++			spin_unlock(&ref->lock);
++			return -EINVAL;
++		}
+ 		if (opal_imc_counters_start(OPAL_IMC_COUNTERS_CORE,
+ 		    get_hard_smp_processor_id(smp_processor_id()))) {
  			spin_unlock(&ref->lock);
- 			pr_err("thread-imc: Unable to start the counter\
- 				for core %d\n", core_id);
-@@ -1633,6 +1751,7 @@ static void imc_common_cpuhp_mem_free(struct imc_pmu *pmu_ptr)
+@@ -1372,6 +1510,10 @@ static int trace_imc_event_add(struct perf_event *event, int flags)
+ 	mtspr(SPRN_LDBAR, ldbar_value);
+ 	spin_lock(&ref->lock);
+ 	if (ref->refc == 0) {
++		if (core_imc_stale(core_id)) {
++			spin_unlock(&ref->lock);
++			return -EINVAL;
++		}
+ 		if (opal_imc_counters_start(OPAL_IMC_COUNTERS_TRACE,
+ 				get_hard_smp_processor_id(smp_processor_id()))) {
+ 			spin_unlock(&ref->lock);
+@@ -1633,6 +1775,7 @@ static void imc_common_cpuhp_mem_free(struct imc_pmu *pmu_ptr)
  	if (pmu_ptr->domain == IMC_DOMAIN_NEST) {
  		mutex_lock(&nest_init_lock);
  		if (nest_pmus == 1) {
@@ -290,15 +348,16 @@ index a9f8464997a2..333804e5062d 100644
  			cpuhp_remove_state(CPUHP_AP_PERF_POWERPC_NEST_IMC_ONLINE);
  			kfree(nest_imc_refc);
  			kfree(per_nest_pmu_arr);
-@@ -1646,6 +1765,7 @@ static void imc_common_cpuhp_mem_free(struct imc_pmu *pmu_ptr)
+@@ -1646,6 +1789,8 @@ static void imc_common_cpuhp_mem_free(struct imc_pmu *pmu_ptr)
  
  	/* Free core_imc memory */
  	if (pmu_ptr->domain == IMC_DOMAIN_CORE) {
 +		unregister_syscore(&core_imc_syscore);
++		core_imc_syscore_registered = false;
  		cpuhp_remove_state(CPUHP_AP_PERF_POWERPC_CORE_IMC_ONLINE);
  		cleanup_all_core_imc_memory();
  	}
-@@ -1812,6 +1932,7 @@ int init_imc_pmu(struct device_node *parent, struct imc_pmu *pmu_ptr, int pmu_id
+@@ -1812,6 +1957,7 @@ int init_imc_pmu(struct device_node *parent, struct imc_pmu *pmu_ptr, int pmu_id
  				per_nest_pmu_arr = NULL;
  				goto err_free_mem;
  			}
@@ -306,11 +365,12 @@ index a9f8464997a2..333804e5062d 100644
  		}
  		nest_pmus++;
  		mutex_unlock(&nest_init_lock);
-@@ -1822,6 +1943,7 @@ int init_imc_pmu(struct device_node *parent, struct imc_pmu *pmu_ptr, int pmu_id
+@@ -1822,6 +1968,8 @@ int init_imc_pmu(struct device_node *parent, struct imc_pmu *pmu_ptr, int pmu_id
  			cleanup_all_core_imc_memory();
  			goto err_free_mem;
  		}
 +		register_syscore(&core_imc_syscore);
++		core_imc_syscore_registered = true;
  
  		break;
  	case IMC_DOMAIN_THREAD:

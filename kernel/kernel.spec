@@ -1180,13 +1180,13 @@ Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-block
 # posted yet and still under review. Kept here as a backup and NOT applied.
 # Goes on top of the powerpc/swsusp patches and the driver core fix above.
 # On a Blackbird (32 threads, v7.4 with Fedora's patches), patches 1-12 went
-# through 16 in-place test_resume cycles and six hibernate, power off and
+# through 19 in-place test_resume cycles and seven hibernate, power off and
 # resume cycles through Petitboot from 2026-12-29 to 2027-01-02. One more
 # hibernation hung before the power off while a USB hub was being enumerated.
-# Patch 13 (IMC) ran there in the version here on 2027-01-02, through a
-# power off cycle with one core offline, and in two earlier versions.
+# Patch 13 (IMC) ran there in the version here, its fourth, on 2027-01-02:
+# a power off cycle with one core offline and two in-place cycles.
 # Patch 14 (watchdog)
-# ran there in two power off cycles and one in-place cycle, but the report it
+# ran there in three power off cycles and three in-place cycles, but the report it
 # prevents only shows in QEMU, where making the image is slow. Conditions of
 # those runs:
 #  - amdgpu not loaded. With it loaded, an in-place resume on 2027-01-01 went
@@ -1217,10 +1217,18 @@ Patch163: powernv-hibernation-0014-powerpc-swsusp-Touch-the-hard-lockup-watchdog
 
 # powerpc/64s: tell the hibernation snapshot which pages KFENCE has unmapped.
 # Without it, creating an image with KFENCE on reads the protected pages of
-# the KFENCE pool and logs about 300 KFENCE reports. Draft, reviewed once
-# and not posted; tested in QEMU only. Kept here as a backup and NOT applied.
+# the KFENCE pool and logs KFENCE reports: 488 for one image on a Blackbird,
+# none with these (2027-01-02, two in-place cycles and one through a power
+# off). Reviewed once, not posted. Kept here as a backup and NOT applied.
 Patch164: powerpc-kfence-hibernation-0001-mm-Let-an-architecture-provide-kernel_page_present-o.patch
 Patch165: powerpc-kfence-hibernation-0002-powerpc-64s-Tell-the-hibernation-snapshot-which-page.patch
+
+# powerpc/pseries: remove the loading kernel's hash table entries on resume.
+# A hash guest of QEMU otherwise fails to resume about one time in four (TCG)
+# with machine checks on a device register. Goes on top of the powerpc/swsusp
+# patches. Draft, not reviewed and not posted; tested in QEMU (TCG and KVM).
+# Kept here as a backup and NOT applied.
+Patch166: powerpc-pseries-hash-hibernation-0001-powerpc-pseries-Remove-the-loading-kernel-s-hash-tab.patch
 
 # drm/amdgpu: reset the GPU at hibernation freeze on kernels without ACPI.
 # Kept here as a backup and NOT applied: it only matters together with the
@@ -2139,8 +2147,9 @@ ApplyPatch driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-bloc
 
 ApplyPatch powerpc-kexec-0001-Have-current-be-init_task-while-the-segments-are-copied.patch
 
-# The powernv-hibernation, powerpc-kfence-hibernation, drm-amdgpu and
-# pm-hibernate patches are deliberately not applied.
+# The powernv-hibernation, powerpc-kfence-hibernation,
+# powerpc-pseries-hash-hibernation, drm-amdgpu and pm-hibernate patches are
+# deliberately not applied.
 
 ApplyOptionalPatch linux-kernel-test.patch
 
@@ -4741,6 +4750,7 @@ fi\
 - driver core: Don't reorder deferred devices while probing is blocked (Trung Lê)
 - PowerNV hibernation series, 14 patches not posted yet, added as patch files, not applied (Trung Lê)
 - powerpc/64s KFENCE and hibernation fix, draft, added as patch files, not applied (Trung Lê)
+- powerpc/pseries hash guest hibernation fix, draft, added as a patch file, not applied (Trung Lê)
 - drm/amdgpu hibernation reset fixes added as patch files, not applied (Trung Lê)
 - PM: hibernate RFC for a failed image write added as a patch file, not applied (Trung Lê)
 

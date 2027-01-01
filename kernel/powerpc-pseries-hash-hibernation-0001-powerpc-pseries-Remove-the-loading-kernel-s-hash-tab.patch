@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 2 Jan 2027 01:07:32 +1100
+Subject: [PATCH] powerpc/pseries: Remove the loading kernel's hash table
+ entries on resume
+
+DRAFT - not reviewed.
+
+In an LPAR the hash table is the hypervisor's, so it is not part of a
+hibernation image. After a resume it has the entries of the kernel that
+loaded the image, and the kernel of the image knows nothing of them: its
+page tables say where it has entries of its own, which are not there.
+
+An entry that it does not have is found missing and put in when it is
+needed. An entry of the loading kernel for an address that the kernel of
+the image uses for something else is used as it is. The two boots do not
+always map the same device at the same address, and then the kernel of
+the image reads the registers of another device:
+
+  FWNMI: corrupt r3 0xc00a000080025820
+  MCE: CPU1: machine check (Harmless)  Unknown  [Recovered]
+  MCE: CPU1: NIP: [c0000000013cf3f8] e1000e_check_reset_block_generic+0x18/0x90
+
+without end, and the resume does not finish.
+
+Remove the entries that are not bolted once the image has been copied
+back. The bolted ones are for the linear mapping and the like, which the
+loading kernel has set up as the kernel of the image did, being the same
+kernel on the same machine, and the copy has been running on them.
+
+This does nothing on bare metal, where the hash table is memory of the
+kernel and comes back with the image.
+
+Tested with a hash guest (disable_radix) of QEMU's pseries machine with
+an NVMe disk, an e1000e and a USB disk, ic-mode=xics, 4 CPUs, one
+hibernation and resume per run, the kernels without and with this built
+from the same tree and configuration:
+
+- TCG: without, 11 of 16 runs resume and 5 end in the machine checks
+  above; with, 16 of 16 resume with the three devices working.
+
+- KVM on a POWER9 host (radix): without, all 16 resume, one of them with
+  "e1000e 0000:00:01.0 eth0: Hardware Error" and the network not
+  working; with, 16 of 16 resume with the three devices working.
+
+And under TCG on top of PowerNV hibernation patches that are not posted
+yet, which make such a guest resume with XIVE too: without, 13 of 16;
+with, 44 of 44, 4 of them with XICS.
+
+Whether the bolted entries of the two boots are the same was not
+checked beyond that the resumes work. Not tested: PowerVM.
+---
+ arch/powerpc/include/asm/book3s/64/mmu-hash.h |  6 ++++
+ arch/powerpc/kernel/swsusp_64.c               |  2 ++
+ arch/powerpc/platforms/pseries/lpar.c         | 33 +++++++++++++++++++
+ 3 files changed, 41 insertions(+)
+
+diff --git a/arch/powerpc/include/asm/book3s/64/mmu-hash.h b/arch/powerpc/include/asm/book3s/64/mmu-hash.h
+index af12e2ba8eb8..d1678a474ad1 100644
+--- a/arch/powerpc/include/asm/book3s/64/mmu-hash.h
++++ b/arch/powerpc/include/asm/book3s/64/mmu-hash.h
+@@ -169,6 +169,12 @@ struct mmu_hash_ops {
+ 	 * The linear mapping is destroyed as well.
+ 	 */
+ 	void		(*hpte_clear_all)(void);
++	/*
++	 * For a resume from hibernation, where the hash table is not part of
++	 * the image: remove the entries that are not bolted. Called with
++	 * interrupts disabled and the other CPUs offline.
++	 */
++	void		(*hpte_clear_unbolted)(void);
+ };
+ extern struct mmu_hash_ops mmu_hash_ops;
+ 
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index 7124d8215521..7833fe6727f6 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -37,6 +37,8 @@ void do_after_copyback(u64 saved_tb)
+ 		radix__switch_mmu_context(NULL, current->active_mm);
+ 		tlbiel_all();
+ 	} else {
++		if (mmu_hash_ops.hpte_clear_unbolted)
++			mmu_hash_ops.hpte_clear_unbolted();
+ 		slb_flush_and_restore_bolted();
+ 	}
+ #endif
+diff --git a/arch/powerpc/platforms/pseries/lpar.c b/arch/powerpc/platforms/pseries/lpar.c
+index 1669ce5d61d7..0fc4151b7484 100644
+--- a/arch/powerpc/platforms/pseries/lpar.c
++++ b/arch/powerpc/platforms/pseries/lpar.c
+@@ -933,6 +933,38 @@ static notrace void manual_hpte_clear_all(void)
+ 	}
+ }
+ 
++/*
++ * The hash table is the hypervisor's and not part of a hibernation image:
++ * after a resume it has the entries of the kernel that loaded the image.
++ * Those that are bolted are the same in the kernel of the image. Remove the
++ * others, which that kernel does not know of; it gets its own by faulting.
++ */
++static notrace void pseries_hpte_clear_unbolted(void)
++{
++	unsigned long size_bytes = 1UL << ppc64_pft_size;
++	unsigned long hpte_count = size_bytes >> 4;
++	struct {
++		unsigned long pteh;
++		unsigned long ptel;
++	} ptes[4];
++	unsigned long i, j;
++
++	for (i = 0; i < hpte_count; i += 4) {
++		if (plpar_pte_read_4_raw(0, i, (void *)ptes) != H_SUCCESS)
++			continue;
++		for (j = 0; j < 4; j++) {
++			if (!(ptes[j].pteh & HPTE_V_VALID) ||
++			    (ptes[j].pteh & HPTE_V_BOLTED))
++				continue;
++			if ((ptes[j].pteh & HPTE_V_VRMA_MASK) ==
++			    HPTE_V_VRMA_MASK)
++				continue;
++			plpar_pte_remove_raw(0, i + j, 0,
++					     &ptes[j].pteh, &ptes[j].ptel);
++		}
++	}
++}
++
+ /* Called during kexec sequence with MMU off */
+ static notrace int hcall_hpte_clear_all(void)
+ {
+@@ -1779,6 +1811,7 @@ void __init hpte_init_pseries(void)
+ 	mmu_hash_ops.hpte_removebolted   = pSeries_lpar_hpte_removebolted;
+ 	mmu_hash_ops.flush_hash_range	 = pSeries_lpar_flush_hash_range;
+ 	mmu_hash_ops.hpte_clear_all      = pseries_hpte_clear_all;
++	mmu_hash_ops.hpte_clear_unbolted = pseries_hpte_clear_unbolted;
+ 	mmu_hash_ops.hugepage_invalidate = pSeries_lpar_hugepage_invalidate;
+ 
+ 	if (firmware_has_feature(FW_FEATURE_HPT_RESIZE))
+-- 
+2.98.0
+
