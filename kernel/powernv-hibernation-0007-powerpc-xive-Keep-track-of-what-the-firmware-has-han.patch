@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 28 Dec 2026 09:43:16 +1100
+Subject: [PATCH] powerpc/xive: Keep track of what the firmware has handed out
+
+The native backend asks the firmware for interrupt numbers, for the
+inter-processor interrupts and on behalf of KVM, VAS and ocxl, and it
+donates pages to the firmware for its tables when the firmware asks for
+them. Nothing in the kernel remembers either: the numbers are kept by
+whoever asked, and the pages are never seen again.
+
+A resume from hibernation resets the interrupt controller, and the
+firmware then knows of neither. So that the next patch can give both
+back to it, note in two xarrays the interrupt numbers that are allocated,
+each with the chip it is on, and the pages that are donated, each with
+the chip it went to. The chip of an interrupt is asked from the firmware,
+as callers may leave the choice of chip to it. Count the blocks of VPs
+that are allocated as well.
+
+This adds a call to the firmware, an allocation and the lock of the
+xarray to the allocation of an interrupt number, and the lock to its
+release. An inter-processor interrupt stays noted when it is released:
+that happens on a CPU that leaves for a kexec, after a crash, where the
+lock may be held by a CPU that has been stopped, or to be given back to
+the firmware. If the kernel stays after all and the CPU is given another
+number when it comes back, the old one is taken from the firmware for
+nothing on a later resume.
+
+Nothing is kept without CONFIG_HIBERNATION.
+
+Tested with gcov on this file in QEMU: every line that this adds has
+run. Numbers are tracked at boot and through a test hook that allocates
+and frees one; pages are donated for a block of VPs allocated through
+another; and with a test switch that makes the tracking fail, an
+allocation fails, a CPU does not come online, and a block of VPs is not
+allocated.
+---
+ arch/powerpc/sysdev/xive/native.c | 76 +++++++++++++++++++++++++++++++
+ 1 file changed, 76 insertions(+)
+
+diff --git a/arch/powerpc/sysdev/xive/native.c b/arch/powerpc/sysdev/xive/native.c
+index 213f9592d709..84cef8e5b4e2 100644
+--- a/arch/powerpc/sysdev/xive/native.c
++++ b/arch/powerpc/sysdev/xive/native.c
+@@ -20,6 +20,8 @@
+ #include <linux/cpumask.h>
+ #include <linux/mm.h>
+ #include <linux/kmemleak.h>
++#include <linux/pfn.h>
++#include <linux/xarray.h>
+ 
+ #include <asm/machdep.h>
+ #include <asm/io.h>
+@@ -55,6 +57,55 @@ static void xive_native_busy_delay(void)
+ 		msleep(OPAL_BUSY_DELAY_MS);
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * What the firmware has given this kernel, or been given by it, and forgets
++ * when the interrupt controller is reset on a resume from hibernation: the
++ * interrupt numbers, each with the chip it is on, and the pages donated for
++ * the firmware's tables, by page frame number, each with the chip it went to.
++ */
++static DEFINE_XARRAY(xive_native_irqs);
++static DEFINE_XARRAY(xive_native_donated);
++
++/* The blocks of VPs that are allocated, that of the pool VPs among them */
++static atomic_t xive_native_vp_blocks;
++
++static int xive_native_track_irq(u32 irq)
++{
++	__be64 flags, eoi_page, trig_page;
++	__be32 esb_shift, src_chip;
++
++	/* The chip asked may have been "any" */
++	if (opal_xive_get_irq_info(irq, &flags, &eoi_page, &trig_page,
++				   &esb_shift, &src_chip))
++		return -ENXIO;
++
++	return xa_err(xa_store(&xive_native_irqs, irq,
++			       xa_mk_value(be32_to_cpu(src_chip)), GFP_KERNEL));
++}
++
++static void xive_native_untrack_irq(u32 irq)
++{
++	xa_erase(&xive_native_irqs, irq);
++}
++
++static int xive_native_track_donated(void *page, u32 chip)
++{
++	return xa_err(xa_store(&xive_native_donated, PHYS_PFN(__pa(page)),
++			       xa_mk_value(chip), GFP_KERNEL));
++}
++
++static void xive_native_count_vp_block(int n)
++{
++	atomic_add(n, &xive_native_vp_blocks);
++}
++#else
++static inline int xive_native_track_irq(u32 irq) { return 0; }
++static inline void xive_native_untrack_irq(u32 irq) { }
++static inline int xive_native_track_donated(void *page, u32 chip) { return 0; }
++static inline void xive_native_count_vp_block(int n) { }
++#endif
++
+ int xive_native_populate_irq_data(u32 hw_irq, struct xive_irq_data *data)
+ {
+ 	__be64 flags, eoi_page, trig_page;
+@@ -285,6 +336,10 @@ static int xive_native_get_ipi(unsigned int cpu, struct xive_cpu *xc)
+ 			pr_err("Failed to allocate IPI on CPU %d\n", cpu);
+ 			return -ENXIO;
+ 		}
++		if (xive_native_track_irq(irq)) {
++			opal_xive_free_irq(irq);
++			return -ENXIO;
++		}
+ 		xc->hw_ipi = irq;
+ 		break;
+ 	}
+@@ -304,12 +359,17 @@ u32 xive_native_alloc_irq_on_chip(u32 chip_id)
+ 	}
+ 	if (rc < 0)
+ 		return 0;
++	if (xive_native_track_irq(rc)) {
++		opal_xive_free_irq(rc);
++		return 0;
++	}
+ 	return rc;
+ }
+ EXPORT_SYMBOL_GPL(xive_native_alloc_irq_on_chip);
+ 
+ void xive_native_free_irq(u32 irq)
+ {
++	xive_native_untrack_irq(irq);
+ 	for (;;) {
+ 		s64 rc = opal_xive_free_irq(irq);
+ 		if (rc != OPAL_BUSY)
+@@ -333,6 +393,15 @@ static void xive_native_put_ipi(unsigned int cpu, struct xive_cpu *xc)
+ 			xive_native_busy_delay();
+ 			continue;
+ 		}
++		/*
++		 * The number stays noted. This runs on a CPU that leaves for
++		 * a kexec, after a crash, where the lock of the xarray may be
++		 * held by a CPU that has been stopped, or to be given back to
++		 * the firmware, and the kernel is on its way out. Should it
++		 * stay after all, xive_native_get_ipi() notes what it gets;
++		 * if that is another number, this one is taken from the
++		 * firmware for nothing on a later resume from hibernation.
++		 */
+ 		xc->hw_ipi = XIVE_BAD_IRQ;
+ 		break;
+ 	}
+@@ -670,6 +739,10 @@ static bool xive_native_provision_pages(void)
+ 			pr_err("Failed to allocate provisioning page\n");
+ 			return false;
+ 		}
++		if (xive_native_track_donated(p, chip)) {
++			kmem_cache_free(xive_provision_cache, p);
++			return false;
++		}
+ 		kmemleak_ignore(p);
+ 		opal_xive_donate_page(chip, __pa(p));
+ 	}
+@@ -704,6 +777,7 @@ u32 xive_native_alloc_vp_block(u32 max_vcpus)
+ 				       order, rc);
+ 				return XIVE_INVALID_VP;
+ 			}
++			xive_native_count_vp_block(1);
+ 			return rc;
+ 		}
+ 	}
+@@ -720,6 +794,8 @@ void xive_native_free_vp_block(u32 vp_base)
+ 	rc = opal_xive_free_vp_block(vp_base);
+ 	if (rc < 0)
+ 		pr_warn("OPAL error %lld freeing VP block\n", rc);
++	else
++		xive_native_count_vp_block(-1);
+ }
+ EXPORT_SYMBOL_GPL(xive_native_free_vp_block);
+ 
+-- 
+2.98.0
+

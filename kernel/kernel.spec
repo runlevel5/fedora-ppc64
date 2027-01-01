@@ -1176,22 +1176,49 @@ Patch127: powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
 # https://lore.kernel.org/driver-core/20261223082558.39991-1-8@tle.id.au/
 Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-blocked.patch
 
-# PowerNV hibernation, work in progress. Kept here as a backup and NOT applied.
-# Goes on top of the powerpc/swsusp patches above. It works in QEMU powernv9.
-# On a Blackbird (2026-12-24, 32 threads, v7.4 with these patches and the
-# driver core fix) 15 in-place test_resume cycles and two hibernate, power off
-# and resume cycles passed, under these conditions:
-#  - amdgpu not loaded, text console only (see the drm/amdgpu patches below)
-#  - usb-storage unloaded (a monitor's USB disk blocks the freeze)
-#  - kfence.sample_interval=0 (the snapshot reads KFENCE guard pages)
-#  - pcie_aspm.policy=performance: the PHB of an add-in card carrying the NVMe
-#    root disk fenced in about one in twelve device freezes with ASPM on, and
-#    still once in about seventy with it off. A fence during the freeze is not
-#    recovered: the root disk is removed and the machine panics.
-# One boot of this kernel through Petitboot failed silently and is unexplained.
-Patch130: powernv-hibernation-wip-0001-port-to-powerpc-next-and-the-swsusp-series.patch
-Patch131: powernv-hibernation-wip-0002-return-CPUs-to-firmware-the-way-kexec-does.patch
-Patch132: powernv-hibernation-wip-0003-fixes-from-the-second-review.patch
+# PowerNV hibernation: the series as it stands on 2027-01-01, 14 patches. Not
+# posted yet and still under review. Kept here as a backup and NOT applied.
+# Goes on top of the powerpc/swsusp patches and the driver core fix above.
+# On a Blackbird (32 threads, v7.4 with Fedora's patches), patches 1-12 went
+# through 16 in-place test_resume cycles and five hibernate, power off and
+# resume cycles through Petitboot on 2026-12-29 and 2027-01-01. One more
+# hibernation hung before the power off while a USB hub was being enumerated.
+# Patch 13 (IMC) ran there on 2027-01-01 in two versions. Patch 14 (watchdog)
+# ran there in one power off cycle and one in-place cycle, but the report it
+# prevents only shows in QEMU, where making the image is slow. Conditions of
+# those runs:
+#  - amdgpu not loaded. With it loaded, an in-place resume on 2027-01-01 went
+#    through but the driver failed to restore the Radeon and EEH could not
+#    recover its host bridge (see the drm/amdgpu patches below)
+#  - usb-storage not loaded (a monitor's USB disk blocks the freeze)
+#  - kfence.sample_interval=0 (see the KFENCE patches below)
+#  - /boot unmounted before a hibernation that powers off: Petitboot writes
+#    the GRUB environment block to it on every boot
+#  - pcie_aspm.policy=performance. The PHB of an add-in card carrying the NVMe
+#    root disk is fenced by the firmware now and then, with or without
+#    hibernation. A fence during the device freeze is not recovered: the root
+#    disk is removed and the machine panics.
+Patch150: powernv-hibernation-0001-powerpc-prom-Copy-the-device-tree-out-of-firmware-me.patch
+Patch151: powernv-hibernation-0002-powerpc-swsusp-Leave-the-firmware-s-memory-out-of-th.patch
+Patch152: powernv-hibernation-0003-powerpc-swsusp-Restore-PTCR-and-the-PACA-registers-o.patch
+Patch153: powernv-hibernation-0004-powerpc-swsusp-Don-t-restore-the-timebase-under-OPAL.patch
+Patch154: powernv-hibernation-0005-powerpc-xive-Let-the-OPAL-retries-run-with-interrupt.patch
+Patch155: powernv-hibernation-0006-powerpc-powernv-Return-the-secondary-CPUs-to-the-fir.patch
+Patch156: powernv-hibernation-0007-powerpc-xive-Keep-track-of-what-the-firmware-has-han.patch
+Patch157: powernv-hibernation-0008-powerpc-xive-Shut-down-for-a-resume-from-hibernation.patch
+Patch158: powernv-hibernation-0009-powerpc-powernv-pci-Restore-DMA-windows-and-MSI-rout.patch
+Patch159: powernv-hibernation-0010-powerpc-powernv-idle-Register-the-stop-state-values-.patch
+Patch160: powernv-hibernation-0011-powerpc-vas-Set-the-windows-up-again-after-hibernati.patch
+Patch161: powernv-hibernation-0012-powerpc-swsusp-Refuse-an-image-from-a-kernel-that-wa.patch
+Patch162: powernv-hibernation-0013-powerpc-perf-imc-Set-the-counters-up-again-after-a-r.patch
+Patch163: powernv-hibernation-0014-powerpc-swsusp-Touch-the-hard-lockup-watchdog-after-.patch
+
+# powerpc/64s: tell the hibernation snapshot which pages KFENCE has unmapped.
+# Without it, creating an image with KFENCE on reads the protected pages of
+# the KFENCE pool and logs about 300 KFENCE reports. Draft, not reviewed and
+# not posted; tested in QEMU only. Kept here as a backup and NOT applied.
+Patch164: powerpc-kfence-hibernation-0001-mm-Let-an-architecture-provide-kernel_page_present-o.patch
+Patch165: powerpc-kfence-hibernation-0002-powerpc-64s-Tell-the-hibernation-snapshot-which-page.patch
 
 # drm/amdgpu: reset the GPU at hibernation freeze on kernels without ACPI.
 # Kept here as a backup and NOT applied: it only matters together with the
@@ -2110,8 +2137,8 @@ ApplyPatch driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-bloc
 
 ApplyPatch powerpc-kexec-0001-Have-current-be-init_task-while-the-segments-are-copied.patch
 
-# The powernv-hibernation-wip, drm-amdgpu and pm-hibernate patches are
-# deliberately not applied.
+# The powernv-hibernation, powerpc-kfence-hibernation, drm-amdgpu and
+# pm-hibernate patches are deliberately not applied.
 
 ApplyOptionalPatch linux-kernel-test.patch
 
@@ -4710,7 +4737,8 @@ fi\
 - powerpc/swsusp: Don't restore the timebase in an LPAR (Trung Lê)
 - powerpc/kexec: Have current be init_task while the segments are copied (Trung Lê)
 - driver core: Don't reorder deferred devices while probing is blocked (Trung Lê)
-- PowerNV hibernation work in progress added as patch files, not applied (Trung Lê)
+- PowerNV hibernation series, 14 patches not posted yet, added as patch files, not applied (Trung Lê)
+- powerpc/64s KFENCE and hibernation fix, draft, added as patch files, not applied (Trung Lê)
 - drm/amdgpu hibernation reset fixes added as patch files, not applied (Trung Lê)
 - PM: hibernate RFC for a failed image write added as a patch file, not applied (Trung Lê)
 

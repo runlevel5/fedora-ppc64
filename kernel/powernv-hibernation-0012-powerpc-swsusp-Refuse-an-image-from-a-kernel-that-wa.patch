@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 28 Dec 2026 09:43:24 +1100
+Subject: [PATCH] powerpc/swsusp: Refuse an image from a kernel that was
+ started differently
+
+The copy back is entered with the MMU and the interrupt controller in
+the mode that the loading kernel was booted to use, and the kernel of
+the image goes on from there with its own idea of both. Nothing checks
+that the two agree. On powernv9 in QEMU:
+
+- a kernel booted with disable_radix that loads the image of a radix
+  kernel hangs after "Disabling non-boot CPUs";
+
+- a kernel that loads an image made with xive=off resumes into a kernel
+  that gets no interrupts from its devices.
+
+Have 64-bit Book3S use an image header of its own, which is where an
+architecture puts such things. It carries the PVR, the CPU, MMU and
+firmware features of the kernel that made the image, and whether that
+kernel used XIVE, and an image is refused if any of them is not what
+the loading kernel has. The kernel in the image was patched for those
+features, and the copy back itself has sections that depend on them.
+
+With ARCH_HIBERNATION_HEADER the generic comparison of the kernel with
+that of the image is left to the architecture, so the header carries
+the version code, the release, the version and the machine and compares
+them as well. The system name is not compared any more.
+
+A refused image is gone, as with the generic check: swsusp_check() has
+put the swap signature back before the header is read. The kernel
+boots.
+
+This is stricter than it has to be. A kernel booted with xive=off did
+resume an image made with XIVE; telling the cases apart did not seem
+worth it. The PVR is the one read from the CPU, so a guest that is
+stopped and started again on a host with another revision of the chip
+is refused though its features may be the same; and I have not looked
+at what a guest that was migrated has in its feature words against a
+fresh boot on the same host.
+
+What the header does not look at:
+
+- the CPUs: how many are online may differ, which was run both ways,
+  and so may nosmt;
+
+- the firmware and what it reserves: the kernel in the image has the
+  entry point of the firmware and the device tree of its own boot, and
+  the series takes "reserved-ranges" to be the same;
+
+- the layout of memory beyond its size, which the generic code
+  compares: a crashkernel or fadump reservation that differs;
+
+- where the kernel runs from, with CONFIG_RELOCATABLE;
+
+- for hash, the size and place of the hash table.
+
+Tested in QEMU, with gcov: the two cases above, a loading kernel with
+xive=off, a second build of the same source, and in a pseries guest a
+loading kernel with hash and one with XICS are all refused, with both
+sides printed where the kernel is the same, and the kernel boots.
+Resumes where the two agree are not affected. The return for a header
+that does not fit was not run.
+---
+ arch/powerpc/Kconfig            |  4 ++
+ arch/powerpc/kernel/swsusp_64.c | 86 +++++++++++++++++++++++++++++++++
+ 2 files changed, 90 insertions(+)
+
+diff --git a/arch/powerpc/Kconfig b/arch/powerpc/Kconfig
+index c3b6cd655606..6152b3412b44 100644
+--- a/arch/powerpc/Kconfig
++++ b/arch/powerpc/Kconfig
+@@ -398,6 +398,10 @@ config ARCH_HIBERNATION_POSSIBLE
+ 	bool
+ 	default y
+ 
++config ARCH_HIBERNATION_HEADER
++	def_bool y
++	depends on HIBERNATION && PPC_BOOK3S_64
++
+ config ARCH_SUSPEND_POSSIBLE
+ 	def_bool y
+ 	depends on ADB_PMU || PPC_EFIKA || PPC_LITE5200 || PPC_83xx || \
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index a204d0073ef1..6061ae9303b6 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -12,6 +12,9 @@
+ #include <linux/mmu_context.h>
+ #include <linux/nmi.h>
+ #include <linux/suspend.h>
++#include <linux/utsname.h>
++#include <linux/version.h>
++#include <asm/cputable.h>
+ #include <asm/mmu.h>
+ #include <asm/tlbflush.h>
+ #include <asm/interrupt.h>
+@@ -104,3 +107,86 @@ void do_after_copyback(u64 saved_tb)
+ 	touch_nmi_watchdog();
+ 	mb();
+ }
++
++#ifdef CONFIG_ARCH_HIBERNATION_HEADER
++/*
++ * What the kernel that loads an image must have in common with the kernel
++ * that made it, apart from being the same kernel: the image is entered with
++ * the MMU and the interrupt controller as the loading kernel was booted to
++ * use them, and the kernel in it was patched for the CPU and the firmware
++ * features that it found.
++ */
++struct swsusp_arch_header {
++	u32 version_code;
++	u32 pvr;
++	u64 cpu_features;
++	u64 mmu_features;
++	u64 fw_features;
++	u32 flags;
++	char release[__NEW_UTS_LEN + 1];
++	char version[__NEW_UTS_LEN + 1];
++	char machine[__NEW_UTS_LEN + 1];
++};
++
++#define SWSUSP_ARCH_XIVE	BIT(0)
++
++static void swsusp_arch_header_fill(struct swsusp_arch_header *hdr)
++{
++	memset(hdr, 0, sizeof(*hdr));
++	hdr->version_code = LINUX_VERSION_CODE;
++	hdr->pvr = mfspr(SPRN_PVR);
++	hdr->cpu_features = cur_cpu_spec->cpu_features;
++	hdr->mmu_features = cur_cpu_spec->mmu_features;
++	hdr->fw_features = powerpc_firmware_features;
++	if (xive_enabled())
++		hdr->flags |= SWSUSP_ARCH_XIVE;
++	strscpy(hdr->release, init_utsname()->release, sizeof(hdr->release));
++	strscpy(hdr->version, init_utsname()->version, sizeof(hdr->version));
++	strscpy(hdr->machine, init_utsname()->machine, sizeof(hdr->machine));
++}
++
++static void swsusp_arch_header_show(const char *who,
++				    const struct swsusp_arch_header *hdr)
++{
++	pr_err("hibernation: %s: %s MMU, %s, %s, PVR %08x, CPU features %016llx, MMU features %08llx, firmware features %016llx\n",
++	       who,
++	       hdr->mmu_features & MMU_FTR_TYPE_RADIX ? "radix" : "hash",
++	       hdr->flags & SWSUSP_ARCH_XIVE ? "XIVE" : "no XIVE",
++	       hdr->cpu_features & CPU_FTR_HVMODE ? "hypervisor mode" : "guest",
++	       hdr->pvr, hdr->cpu_features, hdr->mmu_features,
++	       hdr->fw_features);
++}
++
++int arch_hibernation_header_save(void *addr, unsigned int max_size)
++{
++	if (max_size < sizeof(struct swsusp_arch_header))
++		return -EOVERFLOW;
++
++	swsusp_arch_header_fill(addr);
++	return 0;
++}
++
++int arch_hibernation_header_restore(void *addr)
++{
++	struct swsusp_arch_header *hdr = addr, here;
++
++	swsusp_arch_header_fill(&here);
++	if (hdr->version_code != here.version_code ||
++	    strcmp(hdr->release, here.release) ||
++	    strcmp(hdr->version, here.version) ||
++	    strcmp(hdr->machine, here.machine)) {
++		pr_err("hibernation: the image was not made by this kernel\n");
++		return -EINVAL;
++	}
++	if (hdr->pvr != here.pvr || hdr->flags != here.flags ||
++	    hdr->cpu_features != here.cpu_features ||
++	    hdr->mmu_features != here.mmu_features ||
++	    hdr->fw_features != here.fw_features) {
++		pr_err("hibernation: the image was made by a kernel that was started differently\n");
++		swsusp_arch_header_show("image", hdr);
++		swsusp_arch_header_show("this kernel", &here);
++		return -EINVAL;
++	}
++	return 0;
++}
++#endif /* CONFIG_ARCH_HIBERNATION_HEADER */
+-- 
+2.98.0
+

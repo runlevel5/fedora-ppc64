@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Fri, 1 Jan 2027 23:35:46 +1100
+Subject: [PATCH] mm: Let an architecture provide kernel_page_present() on its
+ own
+
+DRAFT - not reviewed.
+
+kernel_page_present() tells the hibernation snapshot whether a page can
+be read through the direct map. An architecture can only provide it by
+selecting ARCH_HAS_SET_DIRECT_MAP; without that it is a stub that
+returns true.
+
+KFENCE takes pages out of the direct map on architectures that do not
+have ARCH_HAS_SET_DIRECT_MAP, and the snapshot then reads them, faults,
+and gets a KFENCE report for each. Selecting the option for that brings
+in more than the answer to the question: vm_reset_perms() starts to
+call set_direct_map_invalid_noflush() and
+set_direct_map_default_noflush(), and SECRETMEM gets built.
+
+Let an architecture define kernel_page_present() without the option,
+the way can_set_direct_map() can be overridden with it.
+
+hibernate_map_page() maps a page that is not present with
+debug_pagealloc_map_pages() when the option is not selected, which does
+nothing unless debug_pagealloc is on. An architecture that uses this has
+to see to it that the pages it reports as not present are not copied,
+as reserved pages that are not present are not.
+---
+ include/linux/set_memory.h | 6 ++++++
+ kernel/power/snapshot.c    | 3 ++-
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/set_memory.h b/include/linux/set_memory.h
+index 27c32fbabfec..98aba4c36f9c 100644
+--- a/include/linux/set_memory.h
++++ b/include/linux/set_memory.h
+@@ -134,10 +134,16 @@ static inline int set_direct_map_default_noflush(struct page *page,
+ 	return 0;
+ }
+ 
++/*
++ * An architecture that takes pages out of the direct map without
++ * ARCH_HAS_SET_DIRECT_MAP, for KFENCE for example, can provide this.
++ */
++#ifndef kernel_page_present
+ static inline bool kernel_page_present(struct page *page)
+ {
+ 	return true;
+ }
++#endif
+ #else /* CONFIG_ARCH_HAS_SET_DIRECT_MAP */
+ /*
+  * Some architectures, e.g. ARM64 can disable direct map modifications at
+diff --git a/kernel/power/snapshot.c b/kernel/power/snapshot.c
+index d5dba0e50b2e..a105bc2170d1 100644
+--- a/kernel/power/snapshot.c
++++ b/kernel/power/snapshot.c
+@@ -1445,7 +1445,8 @@ static inline bool do_copy_page(long *dst, long *src)
+  *
+  * Check if the page we are going to copy is marked as present in the kernel
+  * page tables. This always is the case if CONFIG_DEBUG_PAGEALLOC or
+- * CONFIG_ARCH_HAS_SET_DIRECT_MAP is not set. In that case kernel_page_present()
++ * CONFIG_ARCH_HAS_SET_DIRECT_MAP is not set and the architecture does not
++ * provide kernel_page_present() itself. In that case kernel_page_present()
+  * always returns 'true'. Returns true if the page was entirely composed of
+  * zeros, otherwise it will return false.
+  */
+-- 
+2.98.0
+
