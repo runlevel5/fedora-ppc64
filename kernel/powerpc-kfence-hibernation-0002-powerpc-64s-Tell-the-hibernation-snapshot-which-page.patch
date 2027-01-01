@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Fri, 1 Jan 2027 23:36:47 +1100
+Subject: [PATCH] powerpc/64s: Tell the hibernation snapshot which pages KFENCE
+ has unmapped
+
+DRAFT - not reviewed; the test paragraph is to be added.
+
+KFENCE takes pages out of the linear mapping: the guard pages of its pool
+for good, and the page of an object from the moment the object is freed.
+The hibernation snapshot asks kernel_page_present() before it reads a
+page, but that is a stub which returns true, so creating a hibernation
+image reads every protected page of the pool. Each read faults, and
+KFENCE reports it and gives up the protection of that page:
+
+  BUG: KFENCE: invalid read in copy_data_pages.constprop.0+0x2a0/0x340
+
+  Invalid read at 0x00000000f847fac1:
+   copy_data_pages.constprop.0+0x2a0/0x340
+   copy_data_pages.constprop.0+0x2e4/0x340
+   swsusp_save+0x1ec/0x2d0
+   swsusp_arch_suspend+0x98/0xb0
+   create_image+0x1b0/0x4f0
+   hibernation_snapshot+0x1a0/0x340
+   hibernate+0x38c/0x7cc
+   state_store+0x84/0x90
+
+With the default pool of 255 objects that is about 300 reports for one
+image, printed with interrupts off and one CPU online.
+
+Provide kernel_page_present() on 64-bit Book3S. Under radix it walks the
+kernel page table. Under hash the linear mapping is not in the Linux
+page table, so it reads the slot array that KFENCE already keeps.
+
+The pool is reserved memory, and the snapshot leaves out a reserved page
+that is not present, so the protected pages of the pool no longer go
+into the image, and nothing has to map them for the copy. From reading
+the code, the same now holds under radix for reserved memory that is not
+in the linear mapping at all, such as a "no-map" region; I have not
+tested that. Under hash such a page is still reported as present.
+
+debug_pagealloc also takes pages out of the linear mapping, but powerpc
+does not allow it together with hibernation, which is the only user of
+this function.
+
+32-bit and 64-bit Book3E are left as they are. They have KFENCE and
+hibernation too, but can map memory with block mappings that are not in
+the page table, where a wrong answer from kernel_page_present() would
+drop reserved pages from the image, and I have no hibernation test for
+them.
+---
+ arch/powerpc/include/asm/set_memory.h |  7 +++++++
+ arch/powerpc/mm/book3s64/hash_utils.c | 24 ++++++++++++++++++++++++
+ arch/powerpc/mm/mmu_decl.h            |  1 +
+ arch/powerpc/mm/pageattr.c            | 21 +++++++++++++++++++++
+ 4 files changed, 53 insertions(+)
+
+diff --git a/arch/powerpc/include/asm/set_memory.h b/arch/powerpc/include/asm/set_memory.h
+index 9c8d5747755d..7c0bc8d5c2e6 100644
+--- a/arch/powerpc/include/asm/set_memory.h
++++ b/arch/powerpc/include/asm/set_memory.h
+@@ -48,4 +48,11 @@ static inline int __must_check set_memory_rox(unsigned long addr, int numpages)
+ }
+ #define set_memory_rox set_memory_rox
+ 
++#ifdef CONFIG_PPC_BOOK3S_64
++struct page;
++
++bool kernel_page_present(struct page *page);
++#define kernel_page_present kernel_page_present
++#endif
++
+ #endif
+diff --git a/arch/powerpc/mm/book3s64/hash_utils.c b/arch/powerpc/mm/book3s64/hash_utils.c
+index 555d79ba18cc..2146794c518e 100644
+--- a/arch/powerpc/mm/book3s64/hash_utils.c
++++ b/arch/powerpc/mm/book3s64/hash_utils.c
+@@ -507,7 +507,19 @@ static int hash_kfence_map_pages(struct page *page, int numpages, int enable)
+ 	local_irq_restore(flags);
+ 	return 0;
+ }
++
++static bool hash_kfence_page_present(struct page *page)
++{
++	unsigned long vaddr = (unsigned long)page_address(page);
++	unsigned long lmi = (vaddr - (unsigned long)__kfence_pool) >> PAGE_SHIFT;
++
++	if (lmi >= linear_map_kf_hash_count)
++		return true;
++
++	return linear_map_kf_hash_slots[lmi] & 0x80;
++}
+ #else
++static inline bool hash_kfence_page_present(struct page *page) { return true; }
+ static inline void hash_kfence_alloc_pool(void) {}
+ static inline void hash_kfence_map_pool(void) {}
+ static inline void hash_kfence_add_slot(phys_addr_t paddr, int slot) {}
+@@ -518,6 +530,18 @@ hash_kfence_map_pages(struct page *page, int numpages, int enable)
+ }
+ #endif
+ 
++/*
++ * Is the page mapped in the linear mapping? This is for the hibernation
++ * snapshot, and with hibernation only KFENCE takes pages out of it.
++ */
++bool hash__kernel_page_present(struct page *page)
++{
++	if (is_kfence_address(page_address(page)))
++		return hash_kfence_page_present(page);
++
++	return true;
++}
++
+ #if defined(CONFIG_DEBUG_PAGEALLOC) || defined(CONFIG_KFENCE)
+ int hash__kernel_map_pages(struct page *page, int numpages, int enable)
+ {
+diff --git a/arch/powerpc/mm/mmu_decl.h b/arch/powerpc/mm/mmu_decl.h
+index b2d1eea09761..4a8e9445b3cb 100644
+--- a/arch/powerpc/mm/mmu_decl.h
++++ b/arch/powerpc/mm/mmu_decl.h
+@@ -182,3 +182,4 @@ int create_section_mapping(unsigned long start, unsigned long end,
+ #endif
+ 
+ int hash__kernel_map_pages(struct page *page, int numpages, int enable);
++bool hash__kernel_page_present(struct page *page);
+diff --git a/arch/powerpc/mm/pageattr.c b/arch/powerpc/mm/pageattr.c
+index ac22bf28086f..091c38a370df 100644
+--- a/arch/powerpc/mm/pageattr.c
++++ b/arch/powerpc/mm/pageattr.c
+@@ -13,6 +13,7 @@
+ #include <asm/mmu.h>
+ #include <asm/page.h>
+ #include <asm/pgtable.h>
++#include <asm/pte-walk.h>
+ 
+ #include <mm/mmu_decl.h>
+ 
+@@ -125,3 +126,23 @@ void __kernel_map_pages(struct page *page, int numpages, int enable)
+ }
+ #endif
+ #endif
++
++#ifdef CONFIG_PPC_BOOK3S_64
++/*
++ * Is the page mapped in the linear mapping? The hibernation snapshot asks
++ * before it reads a page.
++ */
++bool kernel_page_present(struct page *page)
++{
++	unsigned long addr = (unsigned long)page_address(page);
++	unsigned int shift;
++	pte_t *ptep;
++
++	if (!radix_enabled())
++		return hash__kernel_page_present(page);
++
++	ptep = find_init_mm_pte(addr, &shift);
++
++	return ptep && pte_present(ptep_get(ptep));
++}
++#endif
+-- 
+2.98.0
+

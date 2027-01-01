@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 28 Dec 2026 09:43:10 +1100
+Subject: [PATCH] powerpc/swsusp: Restore PTCR and the PACA registers on resume
+
+When the image has been copied back, some registers still hold what the
+kernel that loaded it put there:
+
+- PTCR points at the partition table of the loading kernel. On bare
+  metal under radix, where the kernel owns the register, translation goes
+  through that table, and the table of the image need not be at the same
+  address. Note the value in save_processor_state(), which is in the
+  image, and write it to the register after the copy, before translation
+  is switched on again.
+
+- The nest MMU, which translates for the NX accelerator, has a PTCR of
+  its own that the firmware sets on the kernel's behalf. Set it to the
+  same value in do_after_copyback(), and flush with tlbie after that, as
+  a kexec does. The nest MMU is taken to drop on that what it has cached
+  of the loading kernel's tables; radix_tlb.c has it that coprocessors
+  need tlbie.
+
+- SPRG_PACA, and SPRG_HPACA in hypervisor mode, locate the PACA when an
+  interrupt is taken. They point at the PACA of the loading kernel, which
+  need not be where the restored kernel has its own. Set them from r13
+  before the MSR of the image is restored, which sets MSR[RI] again.
+  MSR[EE] is clear all the way: the MSR of the image has it clear, as
+  save_processor_state() hard disables interrupts before it is saved.
+
+The TLB and the page walk cache of the CPU still hold what the loading
+kernel put there, from page tables whose memory the image has taken, and
+translation used to be switched on again with that. Flush them in real
+mode first, the way tlbiel_all() does. This is not particular to bare
+metal: under radix in a guest the page tables of the loading kernel are
+overwritten just the same.
+
+From where the MSR of the image is restored until do_after_copyback()
+has set PID and flushed once more, MSR[RI] is set while PID is still
+that of the loading kernel. The code in between only touches the linear
+mapping.
+
+With an ultravisor the register is not the kernel's to write, and nothing
+is done for it here, nor for hash on bare metal, which this series does not
+cover.
+
+What happens without each part, in QEMU with test kernels that leave one
+out: without the write to PTCR a resume hangs after "Disabling non-boot
+CPUs" when the partition table of the loading kernel is somewhere else,
+which a test patch arranges; without the PACA registers it hangs at
+"Enabling non-boot CPUs" when the PACA of the boot CPU is somewhere
+else, which happens there between two boots of the same kernel with the
+same command line: of ten runs, the five in which it was elsewhere hung
+and the other five resumed. Leaving the flush out makes no difference in
+QEMU, which does not model what the flush is for.
+
+Tested: the C part has run under gcov in QEMU and on a Blackbird. The
+assembly is not something gcov sees; every resume goes through it. That
+the flush is left out under hash was checked in the fixup table of a
+built kernel, and powernv9 resumes with hash in QEMU.
+
+On the Blackbird one resume through a power off had a loading kernel
+booted with a test patch that moves its early allocations; a boot like
+that has its partition table and PACAs 1 MB from where the image has
+them.
+---
+ arch/powerpc/kernel/swsusp.c       | 14 ++++++++
+ arch/powerpc/kernel/swsusp_64.c    | 15 ++++++++
+ arch/powerpc/kernel/swsusp_asm64.S | 58 ++++++++++++++++++++++++++++--
+ 3 files changed, 85 insertions(+), 2 deletions(-)
+
+diff --git a/arch/powerpc/kernel/swsusp.c b/arch/powerpc/kernel/swsusp.c
+index 3c41b541e2ab..8f749243575e 100644
+--- a/arch/powerpc/kernel/swsusp.c
++++ b/arch/powerpc/kernel/swsusp.c
+@@ -12,10 +12,19 @@
+ #include <linux/pfn.h>
+ #include <linux/printk.h>
+ #include <asm/current.h>
++#include <asm/cputable.h>
++#include <asm/firmware.h>
++#include <asm/mmu.h>
++#include <asm/reg.h>
+ #include <asm/mmu_context.h>
+ #include <asm/setup.h>
+ #include <asm/switch_to.h>
+ 
++#ifdef CONFIG_PPC_BOOK3S_64
++/* PTCR of this kernel if it owns the register, for swsusp_copy_back() */
++unsigned long swsusp_ptcr;
++#endif
++
+ void save_processor_state(void)
+ {
+ 	/*
+@@ -27,6 +36,11 @@ void save_processor_state(void)
+ #ifdef CONFIG_PPC64
+ 	hard_irq_disable();
+ #endif
++#ifdef CONFIG_PPC_BOOK3S_64
++	if (radix_enabled() && cpu_has_feature(CPU_FTR_HVMODE) &&
++	    !firmware_has_feature(FW_FEATURE_ULTRAVISOR))
++		swsusp_ptcr = mfspr(SPRN_PTCR);
++#endif
+ 
+ }
+ 
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index 7124d8215521..14e4b89aa6fa 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -15,6 +15,9 @@
+ #include <asm/tlbflush.h>
+ #include <asm/interrupt.h>
+ #include <asm/time.h>
++#include <asm/firmware.h>
++#include <asm/powernv.h>
++#include <asm/reg.h>
+ 
+ void do_after_copyback(u64 saved_tb);
+ 
+@@ -36,6 +39,18 @@ void do_after_copyback(u64 saved_tb)
+ 		 */
+ 		radix__switch_mmu_context(NULL, current->active_mm);
+ 		tlbiel_all();
++
++		/*
++		 * The nest MMU has a PTCR of its own, which the firmware sets;
++		 * swsusp_copy_back() has seen to that of the CPU. It listens
++		 * to tlbie for what it has cached of the loading kernel's
++		 * tables.
++		 */
++		if (cpu_has_feature(CPU_FTR_HVMODE) &&
++		    !firmware_has_feature(FW_FEATURE_ULTRAVISOR)) {
++			powernv_set_nmmu_ptcr(mfspr(SPRN_PTCR));
++			radix__flush_tlb_all();
++		}
+ 	} else {
+ 		slb_flush_and_restore_bolted();
+ 	}
+diff --git a/arch/powerpc/kernel/swsusp_asm64.S b/arch/powerpc/kernel/swsusp_asm64.S
+index 94b5abdafc97..30d51873d585 100644
+--- a/arch/powerpc/kernel/swsusp_asm64.S
++++ b/arch/powerpc/kernel/swsusp_asm64.S
+@@ -221,10 +221,55 @@ nothing_to_copy:
+ 
+ 	sync
+ 
++	/*
++	 * On bare metal PTCR points at the partition table of the loading
++	 * kernel. Point it at the image's, which save_processor_state()
++	 * noted, while translation is off. Zero means it is not ours to set.
++	 */
++BEGIN_MMU_FTR_SECTION
++	LOAD_REG_ADDR(r11, swsusp_ptcr)
++	ld	r0,0(r11)
++	cmpdi	r0,0
++	beq	14f
++	mtspr	SPRN_PTCR,r0
++	isync
++14:
++END_MMU_FTR_SECTION_IFSET(MMU_FTR_TYPE_RADIX)
++
++	/*
++	 * What the CPU has cached of the translations and of the page tables
++	 * of the loading kernel is of no use any more: the memory that held
++	 * those tables is the image's now. Drop it here, where translation
++	 * is off unless there was nothing to copy, the way tlbiel_all() does.
++	 * do_after_copyback() flushes again once PID is that of the image.
++	 */
++BEGIN_MMU_FTR_SECTION
++	ptesync
++	li	r4,0			/* RS: no PID or LPID, IS is 3 */
++	li	r3,0xc00		/* RB: IS = 3, set 0 */
++BEGIN_FTR_SECTION_NESTED(95)
++	PPC_TLBIEL(3, 4, 2, 0, 1)	/* partition scope, all of it */
++END_FTR_SECTION_NESTED(CPU_FTR_HVMODE, CPU_FTR_HVMODE, 95)
++	PPC_TLBIEL(3, 4, 2, 1, 1)	/* process scope, all of it */
++BEGIN_FTR_SECTION_NESTED(98)
++	li	r0,POWER9_TLB_SETS_RADIX - 1
++	mtctr	r0
++15:	addi	r3,r3,0x1000		/* the next set of the TLB */
++BEGIN_FTR_SECTION_NESTED(95)
++	PPC_TLBIEL(3, 4, 0, 0, 1)
++END_FTR_SECTION_NESTED(CPU_FTR_HVMODE, CPU_FTR_HVMODE, 95)
++	PPC_TLBIEL(3, 4, 0, 1, 1)
++	bdnz	15b
++END_FTR_SECTION_NESTED(CPU_FTR_ARCH_31, 0, 98)
++	ptesync
++	PPC_ISA_3_0_INVALIDATE_ERAT
++	isync
++END_MMU_FTR_SECTION_IFSET(MMU_FTR_TYPE_RADIX)
++
+ 	/*
+ 	 * Translation on, whether or not it was switched off above, and
+-	 * MSR[RI] still clear. Until do_after_copyback() the TLB is still
+-	 * that of the loading kernel.
++	 * MSR[RI] still clear. PID is still that of the loading kernel
++	 * until do_after_copyback().
+ 	 */
+ BEGIN_MMU_FTR_SECTION
+ 	mfmsr	r9
+@@ -298,6 +343,15 @@ END_FW_FTR_SECTION_IFCLR(FW_FEATURE_LPAR)
+ 	RESTORE_REGISTER(r31)
+ 
+ #ifdef CONFIG_PPC_BOOK3S_64
++	/*
++	 * The registers that locate the PACA still hold the loading kernel's.
++	 * Set them before MSR[RI] is set again.
++	 */
++	mtspr	SPRN_SPRG_PACA, r13
++BEGIN_FTR_SECTION
++	mtspr	SPRN_SPRG_HPACA, r13
++END_FTR_SECTION_IFSET(CPU_FTR_HVMODE)
++
+ 	/* can't use RESTORE_SPECIAL(MSR) */
+ 	ld	r0, SL_MSR(r11)
+ 	mtmsrd	r0, 0
+-- 
+2.98.0
+
