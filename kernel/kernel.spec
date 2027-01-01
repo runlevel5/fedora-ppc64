@@ -1180,15 +1180,20 @@ Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-block
 # posted yet and still under review. Kept here as a backup and NOT applied.
 # Goes on top of the powerpc/swsusp patches and the driver core fix above.
 # On a Blackbird (32 threads, v7.4 with Fedora's patches), patches 1-12 went
-# through 19 in-place test_resume cycles and seven hibernate, power off and
+# through 20 in-place test_resume cycles and eight hibernate, power off and
 # resume cycles through Petitboot from 2026-12-29 to 2027-01-02. One more
 # hibernation hung before the power off while a USB hub was being enumerated.
-# Patch 13 (IMC) ran there in the version here, its fourth, on 2027-01-02:
-# a power off cycle with one core offline and two in-place cycles.
+# Patch 13 (IMC) ran there in its fourth version on 2027-01-02: a power
+# off cycle with one core offline and two in-place cycles. The version here
+# adds a stop of the counters before an image is made or loaded, after a
+# fourth review; that has run in QEMU only.
 # Patch 14 (watchdog)
 # ran there in three power off cycles and three in-place cycles, but the report it
 # prevents only shows in QEMU, where making the image is slow. Conditions of
 # those runs:
+#  - text console, and once each with a GNOME session on the ASPEED: the
+#    session came back both times; after the power off the HDMI output had
+#    no signal until the connector was probed again, cause not known yet
 #  - amdgpu not loaded. With it loaded, an in-place resume on 2027-01-01 went
 #    through but the driver failed to restore the Radeon and EEH could not
 #    recover its host bridge (see the drm/amdgpu patches below)
@@ -1223,12 +1228,16 @@ Patch163: powernv-hibernation-0014-powerpc-swsusp-Touch-the-hard-lockup-watchdog
 Patch164: powerpc-kfence-hibernation-0001-mm-Let-an-architecture-provide-kernel_page_present-o.patch
 Patch165: powerpc-kfence-hibernation-0002-powerpc-64s-Tell-the-hibernation-snapshot-which-page.patch
 
-# powerpc/pseries: remove the loading kernel's hash table entries on resume.
-# A hash guest of QEMU otherwise fails to resume about one time in four (TCG)
-# with machine checks on a device register. Goes on top of the powerpc/swsusp
-# patches. Draft, not reviewed and not posted; tested in QEMU (TCG and KVM).
-# Kept here as a backup and NOT applied.
-Patch166: powerpc-pseries-hash-hibernation-0001-powerpc-pseries-Remove-the-loading-kernel-s-hash-tab.patch
+# powerpc/64s/hash: make a hash guest of pseries resume from hibernation.
+# The hash table is the hypervisor's and not in the image; this removes the
+# loading kernel's entries, puts the KFENCE pool and vmemmap entries in as
+# the image has them, and maps the KFENCE pool before the copy. In QEMU
+# (TCG and KVM) a hash guest then resumes every time, also with KFENCE on,
+# where it never did. Reviewed twice; limits are in the patch (cost on large
+# guests, PowerVM untested, 256 MB segments broken with and without it).
+# Goes on top of the powerpc/swsusp patches. Not posted. Kept here as a
+# backup and NOT applied.
+Patch166: powerpc-pseries-hash-hibernation-0001-powerpc-64s-hash-Make-a-hash-guest-resume-from-hiber.patch
 
 # drm/amdgpu: reset the GPU at hibernation freeze on kernels without ACPI.
 # Kept here as a backup and NOT applied: it only matters together with the
