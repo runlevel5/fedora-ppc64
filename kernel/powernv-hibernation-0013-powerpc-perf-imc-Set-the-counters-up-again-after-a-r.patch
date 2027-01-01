@@ -4,6 +4,9 @@ Date: Sat, 2 Jan 2027 01:14:10 +1100
 Subject: [PATCH] powerpc/perf/imc: Set the counters up again after a resume
  from hibernation
 
+DRAFT - the tests below were made before the syscore suspend operation
+was added and have to be redone.
+
 The kernel allocates a page for the counters of each core and gives its
 address to the firmware with opal_imc_counters_init() when the first CPU
 of the core comes online for the first time. The firmware writes it to
@@ -32,6 +35,14 @@ the event is refused for that, tries again for a core that is online
 and fails the event otherwise; thread_imc_event_add() and
 trace_imc_event_add(), which run where tasks are switched, only fail.
 
+The kernel that loads an image may have events of its own on the CPU
+that loads it. Nothing stops the counters of that core, which would go
+on writing to the loading kernel's page after the kernel of the image
+has taken the memory over, and LDBAR of the CPU keeps what it had. Stop
+the counters of the core and clear LDBAR from a syscore suspend
+operation, which runs before an image is made and before one is
+restored.
+
 The nest counters are stopped by the firmware when it boots, and again
 by the kernel that loads the image. The node of the CPU that resumes
 keeps its count of events, so nothing starts them again: an event that
@@ -40,29 +51,29 @@ while it is, reads nothing. Start them from a syscore resume operation
 if the node has events.
 
 The syscore operations also run in the kernel that made the image once
-it is made, and where a hibernation is given up. There they give the
-firmware what it has and start what is running.
+it is made, where a hibernation is given up, and in the kernel that
+loads an image when that fails. There they give the firmware what it
+has and start what was running.
 
 What this does not do:
 
 - If the firmware refuses the address of a core, the events that the
-  core has stop counting, and new ones fail or do not count, until the
+  core has may stop counting, and new ones fail or do not count, until the
   kernel has tried again with success: when the first CPU of the core
   comes online after all of them were offline, or when a core_imc
   event is opened for it while it has none.
 
-- If the firmware refuses to start the nest counters, a message is all
-  there is, and the events of that node read nothing until all of them
-  are closed.
+- If the firmware refuses to start the counters of a core or of a node
+  again, a message is all there is, and its events read nothing until
+  all of them are closed.
 
 - An event on a CPU of another core than the one that resumes does not
   count after the resume, and neither does a nest event on another
   node. That is not new: it is what happens to them when the CPUs of
   the core or the node go offline and come back at any other time.
 
-- A thread_imc or trace_imc event of the task that hibernates: LDBAR of
-  the CPU that resumes has the value of the kernel that loaded the
-  image until the event is next scheduled in.
+- A thread_imc or trace_imc event of the task that hibernates does not
+  count until it is next scheduled in, which sets LDBAR again.
 
 - Trace mode on a core that the kernel which loaded the image did not
   bring up: the firmware does not take an address for it, and only
@@ -70,7 +81,7 @@ What this does not do:
 
 - A nest event that is open across a resume from power off finds the
   counters lower than it left them, and what it reports for that time
-  is wrong.
+  is wrong: the difference is taken unsigned and comes out very large.
 
 On a Blackbird (POWER9, 8 cores, SMT4, one chip), with a core_imc event
 on all CPUs and a nest event open across a hibernation with the machine
@@ -105,8 +116,8 @@ that fails and those that fail an event for a marked core where tasks
 are switched. Not tested: more than one chip.
 ---
  arch/powerpc/include/asm/imc-pmu.h |   2 +
- arch/powerpc/perf/imc-pmu.c        | 148 +++++++++++++++++++++++++++++
- 2 files changed, 150 insertions(+)
+ arch/powerpc/perf/imc-pmu.c        | 167 +++++++++++++++++++++++++++++
+ 2 files changed, 169 insertions(+)
 
 diff --git a/arch/powerpc/include/asm/imc-pmu.h b/arch/powerpc/include/asm/imc-pmu.h
 index a656635df386..15cca8b92224 100644
@@ -122,7 +133,7 @@ index a656635df386..15cca8b92224 100644
  
  /*
 diff --git a/arch/powerpc/perf/imc-pmu.c b/arch/powerpc/perf/imc-pmu.c
-index a9f8464997a2..766ae4b6907e 100644
+index a9f8464997a2..b39b57d4de2d 100644
 --- a/arch/powerpc/perf/imc-pmu.c
 +++ b/arch/powerpc/perf/imc-pmu.c
 @@ -15,6 +15,7 @@
@@ -262,14 +273,32 @@ index a9f8464997a2..766ae4b6907e 100644
  	}
  
  	/* set the cpu in the mask */
-@@ -731,6 +823,36 @@ static int ppc_core_imc_cpu_offline(unsigned int cpu)
+@@ -731,6 +823,55 @@ static int ppc_core_imc_cpu_offline(unsigned int cpu)
  	return 0;
  }
  
 +/*
-+ * A resume from hibernation: mark every core. The cores of the other CPUs
-+ * are set up again when their first CPU comes online. The core of the CPU
-+ * that resumes does not go offline: set it up here.
++ * The core of the CPU that makes or loads a hibernation image stays online.
++ * Stop its counters, and those of the thread, for as long as the image is
++ * made or loaded: in the kernel that loads one they would go on writing to
++ * its pages after the kernel of the image has taken the memory over.
++ */
++static int core_imc_syscore_suspend(void *data)
++{
++	int cpu = smp_processor_id();
++
++	mtspr(SPRN_LDBAR, 0);
++	if (is_core_imc_mem_inited(cpu))
++		opal_imc_counters_stop(OPAL_IMC_COUNTERS_CORE,
++				       get_hard_smp_processor_id(cpu));
++
++	return 0;
++}
++
++/*
++ * After that, which may have been a resume from hibernation: mark every
++ * core. The cores of the other CPUs are set up again when their first CPU
++ * comes online. The core of this CPU does not go offline: set it up here.
 + */
 +static void core_imc_syscore_resume(void *data)
 +{
@@ -289,6 +318,7 @@ index a9f8464997a2..766ae4b6907e 100644
 +}
 +
 +static const struct syscore_ops core_imc_syscore_ops = {
++	.suspend = core_imc_syscore_suspend,
 +	.resume = core_imc_syscore_resume,
 +};
 +
@@ -299,7 +329,7 @@ index a9f8464997a2..766ae4b6907e 100644
  static int core_imc_pmu_cpumask_init(void)
  {
  	return cpuhp_setup_state(CPUHP_AP_PERF_POWERPC_CORE_IMC_ONLINE,
-@@ -854,6 +976,18 @@ static int core_imc_event_init(struct perf_event *event)
+@@ -854,6 +995,18 @@ static int core_imc_event_init(struct perf_event *event)
  	 */
  	spin_lock(&ref->lock);
  	if (ref->refc == 0) {
@@ -318,7 +348,7 @@ index a9f8464997a2..766ae4b6907e 100644
  		rc = opal_imc_counters_start(OPAL_IMC_COUNTERS_CORE,
  					     get_hard_smp_processor_id(event->cpu));
  		if (rc) {
-@@ -1143,6 +1277,10 @@ static int thread_imc_event_add(struct perf_event *event, int flags)
+@@ -1143,6 +1296,10 @@ static int thread_imc_event_add(struct perf_event *event, int flags)
  
  	spin_lock(&ref->lock);
  	if (ref->refc == 0) {
@@ -329,7 +359,7 @@ index a9f8464997a2..766ae4b6907e 100644
  		if (opal_imc_counters_start(OPAL_IMC_COUNTERS_CORE,
  		    get_hard_smp_processor_id(smp_processor_id()))) {
  			spin_unlock(&ref->lock);
-@@ -1372,6 +1510,10 @@ static int trace_imc_event_add(struct perf_event *event, int flags)
+@@ -1372,6 +1529,10 @@ static int trace_imc_event_add(struct perf_event *event, int flags)
  	mtspr(SPRN_LDBAR, ldbar_value);
  	spin_lock(&ref->lock);
  	if (ref->refc == 0) {
@@ -340,7 +370,7 @@ index a9f8464997a2..766ae4b6907e 100644
  		if (opal_imc_counters_start(OPAL_IMC_COUNTERS_TRACE,
  				get_hard_smp_processor_id(smp_processor_id()))) {
  			spin_unlock(&ref->lock);
-@@ -1633,6 +1775,7 @@ static void imc_common_cpuhp_mem_free(struct imc_pmu *pmu_ptr)
+@@ -1633,6 +1794,7 @@ static void imc_common_cpuhp_mem_free(struct imc_pmu *pmu_ptr)
  	if (pmu_ptr->domain == IMC_DOMAIN_NEST) {
  		mutex_lock(&nest_init_lock);
  		if (nest_pmus == 1) {
@@ -348,7 +378,7 @@ index a9f8464997a2..766ae4b6907e 100644
  			cpuhp_remove_state(CPUHP_AP_PERF_POWERPC_NEST_IMC_ONLINE);
  			kfree(nest_imc_refc);
  			kfree(per_nest_pmu_arr);
-@@ -1646,6 +1789,8 @@ static void imc_common_cpuhp_mem_free(struct imc_pmu *pmu_ptr)
+@@ -1646,6 +1808,8 @@ static void imc_common_cpuhp_mem_free(struct imc_pmu *pmu_ptr)
  
  	/* Free core_imc memory */
  	if (pmu_ptr->domain == IMC_DOMAIN_CORE) {
@@ -357,7 +387,7 @@ index a9f8464997a2..766ae4b6907e 100644
  		cpuhp_remove_state(CPUHP_AP_PERF_POWERPC_CORE_IMC_ONLINE);
  		cleanup_all_core_imc_memory();
  	}
-@@ -1812,6 +1957,7 @@ int init_imc_pmu(struct device_node *parent, struct imc_pmu *pmu_ptr, int pmu_id
+@@ -1812,6 +1976,7 @@ int init_imc_pmu(struct device_node *parent, struct imc_pmu *pmu_ptr, int pmu_id
  				per_nest_pmu_arr = NULL;
  				goto err_free_mem;
  			}
@@ -365,7 +395,7 @@ index a9f8464997a2..766ae4b6907e 100644
  		}
  		nest_pmus++;
  		mutex_unlock(&nest_init_lock);
-@@ -1822,6 +1968,8 @@ int init_imc_pmu(struct device_node *parent, struct imc_pmu *pmu_ptr, int pmu_id
+@@ -1822,6 +1987,8 @@ int init_imc_pmu(struct device_node *parent, struct imc_pmu *pmu_ptr, int pmu_id
  			cleanup_all_core_imc_memory();
  			goto err_free_mem;
  		}
