@@ -4,7 +4,7 @@ Date: Fri, 1 Jan 2027 23:36:47 +1100
 Subject: [PATCH] powerpc/64s: Tell the hibernation snapshot which pages KFENCE
  has unmapped
 
-DRAFT - not reviewed; the test paragraph is to be added.
+DRAFT - not reviewed.
 
 KFENCE takes pages out of the linear mapping: the guard pages of its pool
 for good, and the page of an object from the moment the object is freed.
@@ -34,36 +34,76 @@ page table, so it reads the slot array that KFENCE already keeps.
 
 The pool is reserved memory, and the snapshot leaves out a reserved page
 that is not present, so the protected pages of the pool no longer go
-into the image, and nothing has to map them for the copy. From reading
-the code, the same now holds under radix for reserved memory that is not
-in the linear mapping at all, such as a "no-map" region; I have not
-tested that. Under hash such a page is still reported as present.
+into the image, and nothing has to map them for the copy.
+
+From reading the code, the same now holds under radix for reserved
+memory that is not in the linear mapping at all, such as a "no-map"
+region, which the snapshot would have read through an address that is
+not mapped before; I have not tested that. Under hash such a page is
+still reported as present.
 
 debug_pagealloc also takes pages out of the linear mapping, but powerpc
 does not allow it together with hibernation, which is the only user of
 this function.
 
-32-bit and 64-bit Book3E are left as they are. They have KFENCE and
-hibernation too, but can map memory with block mappings that are not in
-the page table, where a wrong answer from kernel_page_present() would
-drop reserved pages from the image, and I have no hibernation test for
-them.
+32-bit Book3S and 8xx have KFENCE and hibernation too and are left as
+they are, with the reports. They can map memory with block mappings that
+are not in the page table, where a wrong answer from
+kernel_page_present() would drop reserved pages from the image, and I
+have no hibernation test for them.
+
+This is not done in the snapshot code or in KFENCE for all
+architectures because the others that have both answer the question
+from their page tables already, through ARCH_HAS_SET_DIRECT_MAP.
+
+The kernel that loads an image has a pool of its own at the same
+address, as far as I can see, and copies the image over it through the
+linear mapping. A page that the image has and that it has protected
+itself would fault there. That is not new, and less likely with this,
+since the pages that are protected in the image are no longer copied;
+it did not happen in the radix runs below.
+
+Tested in QEMU (TCG) with KFENCE at its defaults, one hibernation and
+resume per kernel, on top of PowerNV hibernation patches that are not
+posted yet and the series "powerpc/swsusp: Resume from hibernation in a
+radix pseries guest" (20261222230445.35663-1-8@tle.id.au), the kernel
+without and with this built from the same tree and configuration.
+KFENCE reports while the image is made, without and with:
+
+- pseries guest, radix: 286 and 0
+- powernv9, radix: 291 and 0
+- powernv9, hash: 294 and 0
+- pseries guest, hash: 293 and 0
+
+The first three resume with both kernels, with their devices working
+and no KFENCE report in the kernel that loads the image.
+The hash pseries guest does not resume with either: the kernel that
+loads the image reports the same KFENCE address without end. That is
+another problem, which this does not address.
+
+Not tested: real hardware.
+
+arch/powerpc/mm, kernel/power and mm/vmalloc.o build from
+ppc64le_defconfig with KFENCE and hibernation each on and off, and with
+4K pages. A build without the hash MMU was not made.
 ---
- arch/powerpc/include/asm/set_memory.h |  7 +++++++
+ arch/powerpc/include/asm/set_memory.h |  9 +++++++++
  arch/powerpc/mm/book3s64/hash_utils.c | 24 ++++++++++++++++++++++++
  arch/powerpc/mm/mmu_decl.h            |  1 +
- arch/powerpc/mm/pageattr.c            | 21 +++++++++++++++++++++
- 4 files changed, 53 insertions(+)
+ arch/powerpc/mm/pageattr.c            | 20 ++++++++++++++++++++
+ 4 files changed, 54 insertions(+)
 
 diff --git a/arch/powerpc/include/asm/set_memory.h b/arch/powerpc/include/asm/set_memory.h
-index 9c8d5747755d..7c0bc8d5c2e6 100644
+index 9c8d5747755d..50dc8e3a7987 100644
 --- a/arch/powerpc/include/asm/set_memory.h
 +++ b/arch/powerpc/include/asm/set_memory.h
-@@ -48,4 +48,11 @@ static inline int __must_check set_memory_rox(unsigned long addr, int numpages)
+@@ -48,4 +48,13 @@ static inline int __must_check set_memory_rox(unsigned long addr, int numpages)
  }
  #define set_memory_rox set_memory_rox
  
 +#ifdef CONFIG_PPC_BOOK3S_64
++#include <linux/types.h>
++
 +struct page;
 +
 +bool kernel_page_present(struct page *page);
@@ -124,7 +164,7 @@ index b2d1eea09761..4a8e9445b3cb 100644
  int hash__kernel_map_pages(struct page *page, int numpages, int enable);
 +bool hash__kernel_page_present(struct page *page);
 diff --git a/arch/powerpc/mm/pageattr.c b/arch/powerpc/mm/pageattr.c
-index ac22bf28086f..091c38a370df 100644
+index ac22bf28086f..79e72f19ff9c 100644
 --- a/arch/powerpc/mm/pageattr.c
 +++ b/arch/powerpc/mm/pageattr.c
 @@ -13,6 +13,7 @@
@@ -135,7 +175,7 @@ index ac22bf28086f..091c38a370df 100644
  
  #include <mm/mmu_decl.h>
  
-@@ -125,3 +126,23 @@ void __kernel_map_pages(struct page *page, int numpages, int enable)
+@@ -125,3 +126,22 @@ void __kernel_map_pages(struct page *page, int numpages, int enable)
  }
  #endif
  #endif
@@ -148,13 +188,12 @@ index ac22bf28086f..091c38a370df 100644
 +bool kernel_page_present(struct page *page)
 +{
 +	unsigned long addr = (unsigned long)page_address(page);
-+	unsigned int shift;
 +	pte_t *ptep;
 +
 +	if (!radix_enabled())
 +		return hash__kernel_page_present(page);
 +
-+	ptep = find_init_mm_pte(addr, &shift);
++	ptep = find_init_mm_pte(addr, NULL);
 +
 +	return ptep && pte_present(ptep_get(ptep));
 +}

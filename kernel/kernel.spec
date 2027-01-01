@@ -1183,7 +1183,9 @@ Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-block
 # through 16 in-place test_resume cycles and five hibernate, power off and
 # resume cycles through Petitboot on 2026-12-29 and 2027-01-01. One more
 # hibernation hung before the power off while a USB hub was being enumerated.
-# Patch 13 (IMC) ran there on 2027-01-01 in two versions. Patch 14 (watchdog)
+# Patch 13 (IMC) ran there on 2027-01-01 in two earlier versions; the one
+# here has a further change from a second review that has not run yet.
+# Patch 14 (watchdog)
 # ran there in one power off cycle and one in-place cycle, but the report it
 # prevents only shows in QEMU, where making the image is slow. Conditions of
 # those runs:
@@ -1215,8 +1217,8 @@ Patch163: powernv-hibernation-0014-powerpc-swsusp-Touch-the-hard-lockup-watchdog
 
 # powerpc/64s: tell the hibernation snapshot which pages KFENCE has unmapped.
 # Without it, creating an image with KFENCE on reads the protected pages of
-# the KFENCE pool and logs about 300 KFENCE reports. Draft, not reviewed and
-# not posted; tested in QEMU only. Kept here as a backup and NOT applied.
+# the KFENCE pool and logs about 300 KFENCE reports. Draft, reviewed once
+# and not posted; tested in QEMU only. Kept here as a backup and NOT applied.
 Patch164: powerpc-kfence-hibernation-0001-mm-Let-an-architecture-provide-kernel_page_present-o.patch
 Patch165: powerpc-kfence-hibernation-0002-powerpc-64s-Tell-the-hibernation-snapshot-which-page.patch
 
