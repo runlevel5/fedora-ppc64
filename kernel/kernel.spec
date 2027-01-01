@@ -1180,13 +1180,13 @@ Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-block
 # posted yet and still under review. Kept here as a backup and NOT applied.
 # Goes on top of the powerpc/swsusp patches and the driver core fix above.
 # On a Blackbird (32 threads, v7.4 with Fedora's patches), patches 1-12 went
-# through 16 in-place test_resume cycles and five hibernate, power off and
-# resume cycles through Petitboot on 2026-12-29 and 2027-01-01. One more
+# through 16 in-place test_resume cycles and six hibernate, power off and
+# resume cycles through Petitboot from 2026-12-29 to 2027-01-02. One more
 # hibernation hung before the power off while a USB hub was being enumerated.
-# Patch 13 (IMC) ran there on 2027-01-01 in two earlier versions; the one
-# here has a further change from a second review that has not run yet.
+# Patch 13 (IMC) ran there in the version here on 2027-01-02, through a
+# power off cycle with one core offline, and in two earlier versions.
 # Patch 14 (watchdog)
-# ran there in one power off cycle and one in-place cycle, but the report it
+# ran there in two power off cycles and one in-place cycle, but the report it
 # prevents only shows in QEMU, where making the image is slow. Conditions of
 # those runs:
 #  - amdgpu not loaded. With it loaded, an in-place resume on 2027-01-01 went

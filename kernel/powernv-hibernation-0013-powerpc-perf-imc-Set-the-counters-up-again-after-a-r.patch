@@ -4,8 +4,6 @@ Date: Fri, 1 Jan 2027 12:28:19 +1100
 Subject: [PATCH] powerpc/perf/imc: Set the counters up again after a resume
  from hibernation
 
-DRAFT - the tests have to be redone with this version.
-
 The kernel allocates a page for the counters of each core and gives its
 address to the firmware with opal_imc_counters_init() when the first CPU
 of the core comes online for the first time. The firmware writes it to
@@ -74,32 +72,33 @@ What this does not do:
   zero, and what it reports for that time is wrong.
 
 On a Blackbird (POWER9, 8 cores, SMT4), with a core_imc event on all
-CPUs and a nest event open across a hibernation:
+CPUs and a nest event open across a hibernation with the machine
+powered off, and one core offline across it:
 
-- PDBAR of each core, read with getscom before it and after the resume
-  from power off: without this, 7 of the 8 cores had another address
-  than before (the eighth was given the same address by both kernels);
-  with this, none.
+- PDBAR of each core, read with getscom before and after. Without
+  this, in a run with all cores online, 7 of the 8 had another address
+  after the resume than before (the eighth was given the same address
+  by both kernels). With this, the 7 cores that were online have the
+  address they had before. The core that was offline has the other
+  kernel's until an event is opened for one of its CPUs, which fails
+  as it did before because the CPU is offline, and has its own after
+  that. Brought online then, it counts.
 
-- The nest event: without this it read 0 in every interval after the
-  resume from power off, and so did a second one opened while it was
-  open; one opened after both were closed counted. With this it went on
-  counting.
+- The nest event: without the nest part of this it read 0 in every
+  interval after the resume, and so did a second one opened while it
+  was open; one opened after both were closed counted. With this it
+  goes on counting.
 
-- The core_imc event went on counting on the CPU that resumes, from
-  power off and in place. Events started after a resume in place
-  counted on all 8 cores; after a resume from power off that was only
-  looked at with an earlier version of this patch, which gave the
-  firmware the address in the same two places.
+- The core_imc event goes on counting on the CPU that resumes, with no
+  jump in what it reports, and events started after the resume count
+  on all 8 cores.
 
-The core_imc event showed no jump in what it counted across the three
-resumes from power off.
+The same through a resume in place, with an earlier version of this
+that did not yet give the address from core_imc_event_init() and
+thread_imc_event_add().
 
-[TO REDO: these runs were made before core_imc_event_init() and
-thread_imc_event_add() were changed; that change, and a core that is
-offline across the hibernation, have not run.]
-
-The lines for a firmware call that fails did not run.
+All lines that this adds ran in that, but those for a firmware call
+that fails. thread_imc_event_add() did not meet a core that was marked.
 ---
  arch/powerpc/perf/imc-pmu.c | 130 ++++++++++++++++++++++++++++++++++--
  1 file changed, 126 insertions(+), 4 deletions(-)
