@@ -4,8 +4,6 @@ Date: Fri, 1 Jan 2027 23:35:46 +1100
 Subject: [PATCH] mm: Let an architecture provide kernel_page_present() on its
  own
 
-DRAFT - not reviewed.
-
 kernel_page_present() tells the hibernation snapshot whether a page can
 be read through the direct map. An architecture can only provide it by
 selecting ARCH_HAS_SET_DIRECT_MAP; without that it is a stub that
