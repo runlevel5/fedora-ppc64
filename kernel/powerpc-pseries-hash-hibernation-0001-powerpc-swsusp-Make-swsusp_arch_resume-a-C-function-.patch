@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 2 Jan 2027 09:59:28 +1100
+Subject: [PATCH] powerpc/swsusp: Make swsusp_arch_resume() a C function on
+ 64-bit
+
+The next patches have something to do in the kernel that loads a
+hibernation image, right before the image is copied back. Rename the
+assembly to swsusp_copy_back() and call it from a C function.
+
+No functional change.
+---
+ arch/powerpc/kernel/swsusp_64.c    | 8 ++++++++
+ arch/powerpc/kernel/swsusp_asm64.S | 2 +-
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index 7124d8215521..071b2d9cf6ab 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -11,12 +11,20 @@
+ #include <linux/interrupt.h>
+ #include <linux/mmu_context.h>
+ #include <linux/nmi.h>
++#include <linux/suspend.h>
+ #include <asm/mmu.h>
+ #include <asm/tlbflush.h>
+ #include <asm/interrupt.h>
+ #include <asm/time.h>
+ 
+ void do_after_copyback(u64 saved_tb);
++int swsusp_copy_back(void);
++
++/* Nothing can fail from here on: swsusp_copy_back() ends in the kernel of the image */
++int swsusp_arch_resume(void)
++{
++	return swsusp_copy_back();
++}
+ 
+ /* @saved_tb: the timebase when the image was taken */
+ void do_after_copyback(u64 saved_tb)
+diff --git a/arch/powerpc/kernel/swsusp_asm64.S b/arch/powerpc/kernel/swsusp_asm64.S
+index 94b5abdafc97..c8e502c3bab1 100644
+--- a/arch/powerpc/kernel/swsusp_asm64.S
++++ b/arch/powerpc/kernel/swsusp_asm64.S
+@@ -137,7 +137,7 @@ END_FW_FTR_SECTION_IFCLR(FW_FEATURE_LPAR)
+ 	blr
+ 
+ /* Resume code */
+-_GLOBAL(swsusp_arch_resume)
++_GLOBAL(swsusp_copy_back)
+ 	/* Stop pending alitvec streams and memory accesses */
+ BEGIN_FTR_SECTION
+ 	PPC_DSSALL
+-- 
+2.98.0
+

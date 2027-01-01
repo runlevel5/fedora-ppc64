@@ -1233,11 +1233,16 @@ Patch165: powerpc-kfence-hibernation-0002-powerpc-64s-Tell-the-hibernation-snaps
 # loading kernel's entries, puts the KFENCE pool and vmemmap entries in as
 # the image has them, and maps the KFENCE pool before the copy. In QEMU
 # (TCG and KVM) a hash guest then resumes every time, also with KFENCE on,
-# where it never did. Reviewed twice; limits are in the patch (cost on large
-# guests, PowerVM untested, 256 MB segments broken with and without it).
+# where it never did. Four patches: a C wrapper for the resume entry, the
+# removal, KFENCE, and the vmemmap, which no test is known to have needed.
+# Reviewed twice as one patch; limits are in the patches (cost on large
+# guests, PowerVM untested, 256 MB segments broken with and without them).
 # Goes on top of the powerpc/swsusp patches. Not posted. Kept here as a
 # backup and NOT applied.
-Patch166: powerpc-pseries-hash-hibernation-0001-powerpc-64s-hash-Make-a-hash-guest-resume-from-hiber.patch
+Patch166: powerpc-pseries-hash-hibernation-0001-powerpc-swsusp-Make-swsusp_arch_resume-a-C-function-.patch
+Patch167: powerpc-pseries-hash-hibernation-0002-powerpc-64s-hash-Remove-the-loading-kernel-s-hash-ta.patch
+Patch168: powerpc-pseries-hash-hibernation-0003-powerpc-64s-hash-Resume-from-hibernation-with-KFENCE.patch
+Patch169: powerpc-pseries-hash-hibernation-0004-powerpc-64s-hash-Put-the-vmemmap-entries-in-again-on.patch
 
 # drm/amdgpu: reset the GPU at hibernation freeze on kernels without ACPI.
 # Kept here as a backup and NOT applied: it only matters together with the
@@ -4759,7 +4764,7 @@ fi\
 - driver core: Don't reorder deferred devices while probing is blocked (Trung Lê)
 - PowerNV hibernation series, 14 patches not posted yet, added as patch files, not applied (Trung Lê)
 - powerpc/64s KFENCE and hibernation fix, draft, added as patch files, not applied (Trung Lê)
-- powerpc/pseries hash guest hibernation fix, draft, added as a patch file, not applied (Trung Lê)
+- powerpc/64s/hash guest hibernation fixes, draft, added as patch files, not applied (Trung Lê)
 - drm/amdgpu hibernation reset fixes added as patch files, not applied (Trung Lê)
 - PM: hibernate RFC for a failed image write added as a patch file, not applied (Trung Lê)
 
