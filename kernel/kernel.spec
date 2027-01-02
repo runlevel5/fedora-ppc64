@@ -1180,20 +1180,23 @@ Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-block
 # posted yet and still under review. Kept here as a backup and NOT applied.
 # Goes on top of the powerpc/swsusp patches and the driver core fix above.
 # On a Blackbird (32 threads, v7.4 with Fedora's patches), patches 1-12 went
-# through 20 in-place test_resume cycles and eight hibernate, power off and
-# resume cycles through Petitboot from 2026-12-29 to 2027-01-02. One more
-# hibernation hung before the power off while a USB hub was being enumerated.
-# Patch 13 (IMC) ran there in its fourth version on 2027-01-02: a power
-# off cycle with one core offline and two in-place cycles. The version here
-# adds a stop of the counters before an image is made or loaded, after a
-# fourth review; that has run in QEMU only.
+# through 21 in-place test_resume cycles and nine hibernate, power off and
+# resume cycles through Petitboot from 2026-12-29 to 2027-01-02. Two more
+# hibernations hung in the device freeze while a USB hub was being
+# enumerated; the second time it was a monitor's hub that reconnected every
+# 30 seconds with the monitor's KVM switch in its automatic mode.
+# Patch 13 (IMC) ran there in the version here on 2027-01-02, through a
+# power off cycle and an in-place cycle, and in the version before it with
+# one core offline and with a trace mode event open.
 # Patch 14 (watchdog)
 # ran there in three power off cycles and three in-place cycles, but the report it
 # prevents only shows in QEMU, where making the image is slow. Conditions of
 # those runs:
-#  - text console, and once each with a GNOME session on the ASPEED: the
-#    session came back both times; after the power off the HDMI output had
-#    no signal until the connector was probed again, cause not known yet
+#  - text console, and twice each with a GNOME session on the ASPEED: the
+#    session came back every time. After the first power off the monitor
+#    had no signal until the connector was probed again; after the second,
+#    with that monitor's KVM switch no longer in automatic mode, the picture
+#    came back by itself
 #  - amdgpu not loaded. With it loaded, an in-place resume on 2027-01-01 went
 #    through but the driver failed to restore the Radeon and EEH could not
 #    recover its host bridge (see the drm/amdgpu patches below)
