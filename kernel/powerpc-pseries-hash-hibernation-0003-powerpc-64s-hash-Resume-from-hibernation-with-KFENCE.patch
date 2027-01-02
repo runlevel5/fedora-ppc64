@@ -24,16 +24,16 @@ in slots that the kernel of the image does not know.
 
 What this does not do:
 
-- Bare metal with the hash MMU. The hash table is copied back with the
-  rest of the image there, and once it is, the pages of the pool that
-  the image has unmapped are unmapped again while the copy goes on, so I
-  would expect the copy to be able to fault as before. It has not been
-  run with this patch. Without it, the two runs of QEMU's powernv9 with
-  hash and KFENCE that I have, made for "powerpc/64s: Tell the
-  hibernation snapshot which pages KFENCE has unmapped" on top of
-  PowerNV patches that are not posted, both resumed, with no KFENCE
-  report from the copy, and I have not found out why it did not fault
-  there.
+- Bare metal with the hash MMU, where the hash table is memory of the
+  kernel and is copied back with the rest of the image. It has not been
+  run with this patch. Without it, QEMU's powernv9 with hash and
+  KFENCE, on top of PowerNV patches that are not posted, resumed in six
+  runs of six with no KFENCE report from the copy. As far as I can tell
+  that is down to where things are: the hash table is allocated just
+  above the pool, and the image is copied back from the top of memory
+  down, so the table of the image is in place before the pool is
+  written, and it has the pages of the pool mapped that the image has.
+  Nothing makes sure of that order.
 
 - The task that resumes may have its stack in the KFENCE pool. The
   entry for that page is left alone, with the slot that the table has
