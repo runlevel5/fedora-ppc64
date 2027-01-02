@@ -1185,9 +1185,10 @@ Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-block
 # hibernations hung in the device freeze while a USB hub was being
 # enumerated; the second time it was a monitor's hub that reconnected every
 # 30 seconds with the monitor's KVM switch in its automatic mode.
-# Patch 13 (IMC) ran there in the version here on 2027-01-02, through a
-# power off cycle and an in-place cycle, and in the version before it with
-# one core offline and with a trace mode event open.
+# Patch 13 (IMC) ran there on 2027-01-02 through a power off cycle and an
+# in-place cycle, and in the version before that with one core offline and
+# with a trace mode event open. The version here also saves and restores
+# LDBAR, after a fifth review; that change has not run on the machine yet.
 # Patch 14 (watchdog)
 # ran there in three power off cycles and three in-place cycles, but the report it
 # prevents only shows in QEMU, where making the image is slow. Conditions of
