@@ -28,12 +28,15 @@ What this does not do:
   kernel and is copied back with the rest of the image. It has not been
   run with this patch. Without it, QEMU's powernv9 with hash and
   KFENCE, on top of PowerNV patches that are not posted, resumed in six
-  runs of six with no KFENCE report from the copy. As far as I can tell
-  that is down to where things are: the hash table is allocated just
-  above the pool, and the image is copied back from the top of memory
-  down, so the table of the image is in place before the pool is
-  written, and it has the pages of the pool mapped that the image has.
-  Nothing makes sure of that order.
+  runs of six with no KFENCE report from the copy; one of the six had
+  the patches that keep the snapshot off the unmapped pages. As far as
+  I can tell that is down to where things are. In the four runs where
+  I had the addresses printed, the hash table is allocated just above
+  the pool. Both are reserved in the loading kernel, so their pages
+  are among those that are copied back at the end, and that copy goes
+  from the top of memory down: the table of the image is in place
+  before the pool is written, and it has the pages of the pool mapped
+  that the image has. Nothing makes sure of that order.
 
 - The task that resumes may have its stack in the KFENCE pool. The
   entry for that page is left alone, with the slot that the table has
