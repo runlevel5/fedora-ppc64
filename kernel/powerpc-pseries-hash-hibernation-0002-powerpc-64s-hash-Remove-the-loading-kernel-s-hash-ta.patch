@@ -39,10 +39,10 @@ What this does not do:
   with interrupts off and one CPU online, and makes another call for
   each entry that it removes. For a table of 1 GB, which QEMU gives a
   guest of more than 64 and up to 128 GB, that is 17 million calls to
-  read it. I know of no
-  call that removes the entries that are not bolted. H_CLEAR_HPT
-  removes the linear mapping as well, and a guest cannot put that back
-  from real mode as kexec does, since it only reaches its RMA there.
+  read it. I know of no call that removes the entries that are not
+  bolted. H_CLEAR_HPT removes the linear mapping as well, and a guest
+  cannot put that back from real mode as kexec does, since it only
+  reaches its RMA there.
 
 - Nothing checks that the two kernels were booted alike. The bolted
   entries for the linear mapping depend on it: on the segment size,

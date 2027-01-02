@@ -20,9 +20,8 @@ runs in a kernel that has been restored from an image.
 First close what is open in the hardware under the numbers of these
 windows, the send windows before the receive windows, so that nothing
 goes into a FIFO while the fault FIFO is emptied and NX is set back to
-the beginning of its own. A request that the
-kernel makes in between is expected to be turned away by the paste; that
-has not been tried.
+the beginning of its own. A request that the kernel makes in between is
+expected to be turned away by the paste; that has not been tried.
 
 Setting a window up again has VAS write to the beginning of its FIFO:
 
@@ -86,10 +85,9 @@ reads back as written, while the 842 receive window, which was open
 before the resume, shows requests arriving. How much of it NX
 compressed was not counted.
 
-That was after three "test_resume", where the
-kernel that loads the image is the one that made it and has the same
-FIFOs, and after one resume through a power off, where it is another
-boot of the same kernel.
+That was after three "test_resume", where the kernel that loads the
+image is the one that made it and has the same FIFOs, and after one
+resume through a power off, where it is another boot of the same kernel.
 
 The FIFOs of NX are in the firmware's memory, at the same addresses in
 the boots that I looked at; the fault FIFO is the kernel's. One more
