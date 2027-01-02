@@ -91,12 +91,12 @@ resume through a power off, where it is another boot of the same kernel.
 
 The FIFOs of NX are in the firmware's memory, at the same addresses in
 the boots that I looked at; the fault FIFO is the kernel's. One more
-resume through a power off had a loading kernel booted with a test
-patch that moves its early allocations: a boot like that had the fault
-FIFO 4 MB from where the image has it. The windows, NX gzip, the faults
-and 842 were right after that as well. None of this was run without the
-patch, so it does not show that the windows would have been wrong
-without it.
+resume through a power off, on 27 December with this patch as it was
+then, had a loading kernel booted with a test patch that moves its early
+allocations: a boot like that had the fault FIFO 4 MB from where the
+image has it. The windows, NX gzip, the faults and 842 were right after
+that as well. None of this was run without the patch, so it does not
+show that the windows would have been wrong without it.
 
 Three more "test_resume": one with 1 GB of a process in zswap,
 compressed with 842 before the image was made, which read back as

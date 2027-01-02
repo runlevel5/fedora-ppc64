@@ -58,10 +58,10 @@ assembly is not something gcov sees; every resume goes through it. That
 the flush is left out under hash was checked in the fixup table of a
 built kernel, and powernv9 resumes with hash in QEMU.
 
-On the Blackbird one resume through a power off had a loading kernel
-booted with a test patch that moves its early allocations; a boot like
-that has its partition table and PACAs 1 MB from where the image has
-them.
+On the Blackbird one resume through a power off, on 27 December with an
+earlier version of this series, had a loading kernel booted with a test
+patch that moves its early allocations; a boot like that has its
+partition table and PACAs 1 MB from where the image has them.
 ---
  arch/powerpc/kernel/swsusp.c       | 14 ++++++++
  arch/powerpc/kernel/swsusp_64.c    | 15 ++++++++
