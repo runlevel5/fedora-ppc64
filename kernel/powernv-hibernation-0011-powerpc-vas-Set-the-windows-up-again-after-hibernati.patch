@@ -1,0 +1,391 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 28 Dec 2026 09:43:23 +1100
+Subject: [PATCH] powerpc/vas: Set the windows up again after hibernation
+
+The context of a VAS window is kept in the hardware. After a resume from
+hibernation it is what the kernel that loaded the image set up: its
+fault window with the address of its fault FIFO, the receive windows it
+opened for NX, and none of the send windows that processes of the
+restored kernel have open. A fault of an NX request would be written to
+where the loading kernel had its FIFO, which may be some other memory of
+the restored kernel.
+
+Keep the struct vas_winctx that a window was set up from in the window,
+and write the context of every window again when the device is restored,
+receive windows before the send windows that refer to them. Do it in the
+restore_noirq callback of the platform device, which on PowerNV only
+runs in a kernel that has been restored from an image.
+
+First close what is open in the hardware under the numbers of these
+windows, the send windows before the receive windows, so that nothing
+goes into a FIFO while the fault FIFO is emptied and NX is set back to
+the beginning of its own. A request that the kernel makes in between is
+expected to be turned away by the paste; that has not been tried.
+
+Setting a window up again has VAS write to the beginning of its FIFO:
+
+- For the fault window the kernel is the reader. Empty the FIFO and read
+  from its beginning again.
+
+- For the receive windows of NX the reader is NX, which keeps a read
+  offset of its own. Have the firmware reset it with
+  opal_nx_coproc_init(), as the NX driver does where it opens these
+  windows and as a kexec therefore does; one call sees to both FIFOs of
+  a coprocessor type. Without that the two disagree by the number of
+  requests that were made before, which is all of them after a
+  "test_resume". The documentation of the call in skiboot has NX read
+  requests at the wrong offset then. If the call fails, that is reported
+  and the windows are set up again all the same.
+
+Assumed: the FIFOs of NX, which the firmware allocates and names in the
+device tree, are at the same addresses in both boots, and so are the
+window numbers and the interrupt of the fault window. If the FIFOs were
+elsewhere, VAS would write requests to where the image has them, which
+is memory of the firmware.
+
+Not dealt with:
+
+- A request that NX has not finished when the image is made, and a fault
+  that has not been handled then, are lost. Nothing waits for the
+  windows to become idle before the image is made, and the windows of
+  the loading kernel are not closed before the image is copied back.
+
+- A window is set up again without the steps of vas_win_close() first,
+  the way a kernel started by kexec opens a window that the kernel
+  before it left open.
+
+- A window that is being closed while the image is made, by a worker
+  that waits for its credits, is opened again and then freed without
+  being closed.
+
+- A window that the loading kernel has open and the restored kernel does
+  not is left open. The two have the same windows open after boot as
+  long as they load the same drivers.
+
+- A request made by the kernel between the resume and the callback, as
+  zswap could with 842. It goes through a window of the loading kernel:
+  VAS writes it to where that kernel had its FIFO, which is some page
+  of the restored kernel now, NX reads it there, and NX writes its
+  result to where the request says.
+
+- The close is that of a window which is idle. Nothing waits for NX to
+  finish a request, or for the window to leave the cache of VAS, as
+  vas_win_close() does.
+
+Tested on a Raptor Blackbird, one chip, with the windows that the NX
+driver opens at boot, NX gzip from user space, and 842 from the kernel
+by way of zswap. After a resume the registers of the windows that
+debugfs shows, which are all but the fault window, are what they were
+at boot; files that NX compresses are what gzip unpacks; requests on
+pages that are not there fault and are retried, which goes through the
+fault window, and had done so before the resume as well; and 1 GB
+written by a process that is held to 256 MB, with zswap using 842,
+reads back as written, while the 842 receive window, which was open
+before the resume, shows requests arriving. How much of it NX
+compressed was not counted.
+
+That was after three "test_resume", where the kernel that loads the
+image is the one that made it and has the same FIFOs, and after one
+resume through a power off, where it is another boot of the same kernel.
+
+The FIFOs of NX are in the firmware's memory, at the same addresses in
+the boots that I looked at; the fault FIFO is the kernel's. One more
+resume through a power off, on 27 December with this patch as it was
+then, had a loading kernel booted with a test patch that moves its early
+allocations: a boot like that had the fault FIFO 4 MB from where the
+image has it. The windows, NX gzip, the faults and 842 were right after
+that as well. None of this was run without the patch, so it does not
+show that the windows would have been wrong without it.
+
+Three more "test_resume": one with 1 GB of a process in zswap,
+compressed with 842 before the image was made, which read back as
+written afterwards; one with loops of gzip requests from user space,
+some of them faulting, that ran into the freeze and on after the resume
+without one failing; one with a larger image. Whether a request was
+under way or a fault not yet handled at the moment the image was made
+is not known.
+
+Not tested: a request between the resume and the callback; more than
+one chip. QEMU has no VAS.
+
+With gcov on these files on the Blackbird, in five more resumes in
+place, every line that this adds has run but one: the skip of a
+coprocessor type that has no receive window of NX. The message for NX
+was made to print with a test switch. The early returns, for an instance
+without a fault window and for firmware without the call, were not
+taken.
+---
+ arch/powerpc/platforms/powernv/vas-fault.c  | 22 +++++++
+ arch/powerpc/platforms/powernv/vas-window.c | 46 ++++++++++++++
+ arch/powerpc/platforms/powernv/vas.c        | 66 +++++++++++++++++++++
+ arch/powerpc/platforms/powernv/vas.h        | 50 +++++++++-------
+ 4 files changed, 162 insertions(+), 22 deletions(-)
+
+diff --git a/arch/powerpc/platforms/powernv/vas-fault.c b/arch/powerpc/platforms/powernv/vas-fault.c
+index 2b47d5a86328..5fd9dd74e8ca 100644
+--- a/arch/powerpc/platforms/powernv/vas-fault.c
++++ b/arch/powerpc/platforms/powernv/vas-fault.c
+@@ -243,3 +243,25 @@ int vas_setup_fault_window(struct vas_instance *vinst)
+ 
+ 	return 0;
+ }
++
++#ifdef CONFIG_HIBERNATION
++/*
++ * The fault window has been closed and is about to be set up again after a
++ * resume from hibernation, which has NX start at the beginning of the FIFO.
++ * Start there as well. What was in the FIFO is of no use: a fault that had
++ * not been handled when the image was made is lost.
++ */
++void vas_restore_fault_window(struct vas_instance *vinst)
++{
++	unsigned long flags;
++
++	if (!vinst->fault_win)
++		return;
++
++	spin_lock_irqsave(&vinst->fault_lock, flags);
++	memset(vinst->fault_fifo, FIFO_INVALID_ENTRY, vinst->fault_fifo_size);
++	vinst->fault_crbs = 0;
++	vinst->fifo_in_progress = 0;
++	spin_unlock_irqrestore(&vinst->fault_lock, flags);
++}
++#endif
+diff --git a/arch/powerpc/platforms/powernv/vas-window.c b/arch/powerpc/platforms/powernv/vas-window.c
+index 9f093176b8db..cfd0f5c8fa7a 100644
+--- a/arch/powerpc/platforms/powernv/vas-window.c
++++ b/arch/powerpc/platforms/powernv/vas-window.c
+@@ -883,6 +883,7 @@ struct vas_window *vas_rx_win_open(int vasid, enum vas_cop_type cop,
+ 
+ 	init_winctx_for_rxwin(rxwin, rxattr, &winctx);
+ 	init_winctx_regs(rxwin, &winctx);
++	rxwin->winctx = winctx;
+ 
+ 	set_vinst_win(vinst, rxwin);
+ 
+@@ -1042,6 +1043,7 @@ struct vas_window *vas_tx_win_open(int vasid, enum vas_cop_type cop,
+ 	init_winctx_for_txwin(txwin, attr, &winctx);
+ 
+ 	init_winctx_regs(txwin, &winctx);
++	txwin->winctx = winctx;
+ 
+ 	/*
+ 	 * If its a kernel send window, map the window address into the
+@@ -1268,6 +1270,50 @@ static void unpin_close_window(struct pnv_vas_window *window)
+ 	write_hvwc_reg(window, VREG(WINCTL), val);
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * After a resume from hibernation the window contexts in the hardware are
++ * those of the kernel that loaded the image, with the addresses of its
++ * FIFOs. Close what is open under the numbers of this kernel's windows,
++ * the send windows first, so that nothing more goes into a FIFO: the
++ * caller starts them afresh before vas_restore_windows().
++ */
++void vas_restore_close_windows(struct vas_instance *vinst)
++{
++	struct pnv_vas_window *window;
++	int id, tx;
++
++	lockdep_assert_held(&vinst->mutex);
++	for (tx = 1; tx >= 0; tx--) {
++		for (id = 0; id < VAS_WINDOWS_PER_CHIP; id++) {
++			window = vinst->windows[id];
++			if (window && window->tx_win == tx)
++				unpin_close_window(window);
++		}
++	}
++}
++
++/*
++ * Set up every window of this kernel again from what it was opened with,
++ * the receive windows first, as the send windows refer to them.
++ * init_xlate_regs() takes LPCR and AMR as they are now.
++ */
++void vas_restore_windows(struct vas_instance *vinst)
++{
++	struct pnv_vas_window *window;
++	int id, tx;
++
++	lockdep_assert_held(&vinst->mutex);
++	for (tx = 0; tx <= 1; tx++) {
++		for (id = 0; id < VAS_WINDOWS_PER_CHIP; id++) {
++			window = vinst->windows[id];
++			if (window && window->tx_win == tx)
++				init_winctx_regs(window, &window->winctx);
++		}
++	}
++}
++#endif
++
+ /*
+  * Close a window.
+  *
+diff --git a/arch/powerpc/platforms/powernv/vas.c b/arch/powerpc/platforms/powernv/vas.c
+index 815684c2b56e..feb8b05d9794 100644
+--- a/arch/powerpc/platforms/powernv/vas.c
++++ b/arch/powerpc/platforms/powernv/vas.c
+@@ -16,6 +16,8 @@
+ #include <linux/of.h>
+ #include <linux/irqdomain.h>
+ #include <linux/interrupt.h>
++#include <linux/pm.h>
++#include <asm/opal.h>
+ #include <asm/prom.h>
+ #include <asm/xive.h>
+ 
+@@ -221,10 +223,74 @@ static const struct of_device_id powernv_vas_match[] = {
+ 	{},
+ };
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * Setting a receive window of NX up again has VAS write to the beginning
++ * of the FIFO. Have NX read from there as well, as the NX driver does where
++ * it opens these windows. One call sees to both FIFOs of a coprocessor
++ * type, and the firmware wants that type, which it hands out as the PID
++ * that such a window notifies.
++ */
++static void vas_restore_nx_fifos(struct vas_instance *vinst)
++{
++	static const enum vas_cop_type cops[][2] = {
++		{ VAS_COP_TYPE_842, VAS_COP_TYPE_842_HIPRI },
++		{ VAS_COP_TYPE_GZIP, VAS_COP_TYPE_GZIP_HIPRI },
++	};
++	int chip_id = of_get_ibm_chip_id(vinst->pdev->dev.of_node);
++	struct pnv_vas_window *rxwin;
++	s64 rc;
++	int i;
++
++	if (chip_id < 0 || !opal_check_token(OPAL_NX_COPROC_INIT))
++		return;
++
++	for (i = 0; i < ARRAY_SIZE(cops); i++) {
++		rxwin = vinst->rxwin[cops[i][0]] ?: vinst->rxwin[cops[i][1]];
++		if (!rxwin || !rxwin->winctx.nx_win)
++			continue;
++
++		rc = opal_nx_coproc_init(chip_id, rxwin->winctx.lnotify_pid);
++		if (rc)
++			pr_err("VAS[%d]: Failed to reset the FIFOs of NX coprocessor type %d: %lld\n",
++			       vinst->vas_id, rxwin->winctx.lnotify_pid, rc);
++	}
++}
++
++static int vas_restore_noirq(struct device *dev)
++{
++	struct vas_instance *vinst = dev_get_drvdata(dev);
++
++	if (!vinst)
++		return 0;
++
++	/*
++	 * Close the windows before the fault FIFO is emptied and NX is set
++	 * back to the beginning of its own, so that neither a sender nor NX
++	 * with a fault puts anything into one between that and the windows
++	 * being set up again.
++	 */
++	mutex_lock(&vinst->mutex);
++	vas_restore_close_windows(vinst);
++	vas_restore_fault_window(vinst);
++	vas_restore_nx_fifos(vinst);
++	vas_restore_windows(vinst);
++	mutex_unlock(&vinst->mutex);
++	return 0;
++}
++
++static const struct dev_pm_ops vas_pm_ops = {
++	.restore_noirq = vas_restore_noirq,
++};
++#endif
++
+ static struct platform_driver vas_driver = {
+ 	.driver = {
+ 		.name = "vas",
+ 		.of_match_table = powernv_vas_match,
++#ifdef CONFIG_HIBERNATION
++		.pm = &vas_pm_ops,
++#endif
+ 	},
+ 	.probe = vas_probe,
+ };
+diff --git a/arch/powerpc/platforms/powernv/vas.h b/arch/powerpc/platforms/powernv/vas.h
+index 08d9d3d5a22b..dee2c941b9f6 100644
+--- a/arch/powerpc/platforms/powernv/vas.h
++++ b/arch/powerpc/platforms/powernv/vas.h
+@@ -345,28 +345,6 @@ struct vas_instance {
+ 	struct dentry *dbgdir;
+ };
+ 
+-/*
+- * In-kernel state a VAS window on PowerNV. One per window.
+- */
+-struct pnv_vas_window {
+-	struct vas_window vas_win;
+-	/* Fields common to send and receive windows */
+-	struct vas_instance *vinst;
+-	bool tx_win;		/* True if send window */
+-	bool nx_win;		/* True if NX window */
+-	bool user_win;		/* True if user space window */
+-	void *hvwc_map;		/* HV window context */
+-	void *uwc_map;		/* OS/User window context */
+-
+-	/* Fields applicable only to send windows */
+-	void *paste_kaddr;
+-	char *paste_addr_name;
+-	struct pnv_vas_window *rxwin;
+-
+-	/* Fields applicable only to receive windows */
+-	atomic_t num_txwins;
+-};
+-
+ /*
+  * Container for the hardware state of a window. One per-window.
+  *
+@@ -417,6 +395,31 @@ struct vas_winctx {
+ 	enum vas_notify_after_count notify_after_count;
+ };
+ 
++/*
++ * In-kernel state a VAS window on PowerNV. One per window.
++ */
++struct pnv_vas_window {
++	struct vas_window vas_win;
++	/* Fields common to send and receive windows */
++	struct vas_instance *vinst;
++	bool tx_win;		/* True if send window */
++	bool nx_win;		/* True if NX window */
++	bool user_win;		/* True if user space window */
++	void *hvwc_map;		/* HV window context */
++	void *uwc_map;		/* OS/User window context */
++
++	/* What the window context was set up from, to set it up again */
++	struct vas_winctx winctx;
++
++	/* Fields applicable only to send windows */
++	void *paste_kaddr;
++	char *paste_addr_name;
++	struct pnv_vas_window *rxwin;
++
++	/* Fields applicable only to receive windows */
++	atomic_t num_txwins;
++};
++
+ extern struct mutex vas_mutex;
+ 
+ extern struct vas_instance *find_vas_instance(int vasid);
+@@ -425,6 +428,9 @@ extern void vas_instance_init_dbgdir(struct vas_instance *vinst);
+ extern void vas_window_init_dbgdir(struct pnv_vas_window *win);
+ extern void vas_window_free_dbgdir(struct pnv_vas_window *win);
+ extern int vas_setup_fault_window(struct vas_instance *vinst);
++extern void vas_restore_fault_window(struct vas_instance *vinst);
++extern void vas_restore_close_windows(struct vas_instance *vinst);
++extern void vas_restore_windows(struct vas_instance *vinst);
+ extern irqreturn_t vas_fault_thread_fn(int irq, void *data);
+ extern irqreturn_t vas_fault_handler(int irq, void *dev_id);
+ extern void vas_return_credit(struct pnv_vas_window *window, bool tx);
+-- 
+2.98.0
+

@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 28 Dec 2026 09:43:11 +1100
+Subject: [PATCH] powerpc/swsusp: Don't restore the timebase under OPAL
+
+swsusp_arch_resume() writes the timebase that was saved with the image
+back to the timebase register, unless it runs in an LPAR.
+
+On PowerNV that is the wrong thing to do. The timebases of all cores are
+kept in step, the firmware runs its own timers from them, and a resume
+runs on one CPU: writing the register there sets that core apart from the
+others, and moves the time under the firmware.
+
+Leave the register alone under OPAL as well and let
+hibernate_resume_timebase() account for the difference in the kernel's
+own offset, the way it is done in an LPAR.
+
+Putting the write back, with a test kernel, makes no difference in QEMU:
+its firmware does not mind who sets the timebase.
+
+Tested: the line in time.c has run under gcov in QEMU. The assembly is
+not something gcov sees; every resume on PowerNV, in QEMU and on a
+Blackbird, takes this path.
+---
+ arch/powerpc/kernel/swsusp_asm64.S |  6 +++---
+ arch/powerpc/kernel/time.c         | 10 +++++-----
+ 2 files changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/arch/powerpc/kernel/swsusp_asm64.S b/arch/powerpc/kernel/swsusp_asm64.S
+index 30d51873d585..af74b7b0b6ff 100644
+--- a/arch/powerpc/kernel/swsusp_asm64.S
++++ b/arch/powerpc/kernel/swsusp_asm64.S
+@@ -301,8 +301,8 @@ END_MMU_FTR_SECTION_IFCLR(MMU_FTR_TYPE_RADIX)
+ 
+ 	/*
+ 	 * Restore the timebase, except in an LPAR, where it cannot be
+-	 * written. hibernate_resume_timebase() makes up for the difference
+-	 * there.
++	 * written, and under OPAL, where the firmware keeps it.
++	 * hibernate_resume_timebase() makes up for the difference there.
+ 	 */
+ BEGIN_FW_FTR_SECTION
+ 	/* load saved tb */
+@@ -316,7 +316,7 @@ BEGIN_FW_FTR_SECTION
+ 	mttbu	r2
+ 	/* set tb lower */
+ 	mttbl	r1
+-END_FW_FTR_SECTION_IFCLR(FW_FEATURE_LPAR)
++END_FW_FTR_SECTION_IFCLR(FW_FEATURE_LPAR | FW_FEATURE_OPAL)
+ 
+ 	/* restore registers */
+ 	RESTORE_REGISTER(r1)
+diff --git a/arch/powerpc/kernel/time.c b/arch/powerpc/kernel/time.c
+index ff7ff16bdd56..440d010c58cf 100644
+--- a/arch/powerpc/kernel/time.c
++++ b/arch/powerpc/kernel/time.c
+@@ -688,14 +688,14 @@ notrace unsigned long long sched_clock(void)
+ /*
+  * Called after a resume from hibernation, on the one CPU that is running,
+  * with interrupts off. @saved_tb is the timebase at the time of the image.
+- * In an LPAR the timebase cannot be put back to that, so it has jumped,
+- * forwards or backwards. Keep sched_clock() continuous across the jump and
+- * restart CPU time accounting. timekeeping_resume() deals with the
+- * clocksource and the clockevent.
++ * In an LPAR and under OPAL the timebase is not put back to that, so it has
++ * jumped, forwards or backwards. Keep sched_clock() continuous across the
++ * jump and restart CPU time accounting. timekeeping_resume() deals with
++ * the clocksource and the clockevent.
+  */
+ void hibernate_resume_timebase(u64 saved_tb)
+ {
+-	if (!firmware_has_feature(FW_FEATURE_LPAR))
++	if (!firmware_has_feature(FW_FEATURE_LPAR | FW_FEATURE_OPAL))
+ 		return;
+ 
+ 	boot_tb += get_tb() - saved_tb;
+-- 
+2.98.0
+

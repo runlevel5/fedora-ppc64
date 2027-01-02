@@ -1,0 +1,252 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 28 Dec 2026 09:43:20 +1100
+Subject: [PATCH] powerpc/powernv/pci: Restore DMA windows and MSI routes after
+ hibernation
+
+After the image has been copied back, the host bridges are still set up
+the way the kernel that loaded it left them. Their DMA windows point at
+that kernel's translation tables, which are no longer there, and only the
+MSIs of the devices it had drivers for are assigned to a device group.
+
+Provide the iommu_restore hook, which do_after_copyback() already calls,
+for IODA2 host bridges. For every device group of the restored kernel it
+gives the firmware that kernel's translation tables, switches the bypass
+window on where it was on, and removes a window that the restored kernel
+does not have, as when the group was handed to VFIO, so that nothing is
+left pointing at a table of the loading kernel. Groups that DMA has
+not been set up for are left alone. For every MSI in use it tells the
+firmware again which device group the interrupt belongs to.
+
+The calls that map and unmap a window move out of
+pnv_pci_ioda2_set_window() and pnv_pci_ioda2_unset_window() into helpers
+of their own, as the restore must not link or unlink the tables.
+
+The device groups themselves are not set up again: both kernels are
+taken to have made the same ones, as the same kernel is expected to when
+it is booted twice on the same machine with the same devices and command
+line. Nothing checks it. Groups that were made later, for a hotplugged
+device or for the virtual functions of SR-IOV, are not covered.
+
+With the restore switched off by a test patch, a resume in QEMU with
+iommu=nobypass does not finish. With the bypass window in use, which is
+the default, the devices there work without it.
+
+Tested with gcov on this file, in QEMU with its PHB4 and on a Blackbird.
+The window that is taken away ran with iommu=nobypass in QEMU, and the
+two messages were made to print with a test patch.
+
+Not run: a host bridge that is not IODA2; an MSI that is not of a PCI
+device, or of a device without a group, or of a group without an MVE; an
+interrupt without data. pnv_pci_ioda2_unset_window(), which now calls
+the new pnv_pci_ioda2_unmap_window(), was not run either.
+---
+ arch/powerpc/kernel/swsusp_64.c           |   4 +
+ arch/powerpc/platforms/powernv/pci-ioda.c | 135 ++++++++++++++++++----
+ 2 files changed, 119 insertions(+), 20 deletions(-)
+
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index 35f41dfac680..a204d0073ef1 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -94,6 +94,10 @@ void do_after_copyback(u64 saved_tb)
+ 	}
+ #endif
+ 	hibernate_resume_timebase(saved_tb);
++	/*
++	 * The host bridges first: telling them which device group an MSI
++	 * belongs to resets the state of that interrupt.
++	 */
+ 	iommu_restore();
+ 	if (xive_enabled())
+ 		xive_hibernate_resume();
+diff --git a/arch/powerpc/platforms/powernv/pci-ioda.c b/arch/powerpc/platforms/powernv/pci-ioda.c
+index 728a5610d167..128fb666ac17 100644
+--- a/arch/powerpc/platforms/powernv/pci-ioda.c
++++ b/arch/powerpc/platforms/powernv/pci-ioda.c
+@@ -1261,37 +1261,57 @@ static struct iommu_table_ops pnv_ioda2_iommu_ops = {
+ 	.free = pnv_pci_ioda2_table_free_pages,
+ };
+ 
+-static long pnv_pci_ioda2_set_window(struct iommu_table_group *table_group,
+-		int num, struct iommu_table *tbl)
++/* Tell the firmware which table translates window @num of @pe */
++static int64_t pnv_pci_ioda2_map_window(struct pnv_ioda_pe *pe, int num,
++					struct iommu_table *tbl)
+ {
+-	struct pnv_ioda_pe *pe = container_of(table_group, struct pnv_ioda_pe,
+-			table_group);
+-	struct pnv_phb *phb = pe->phb;
+-	int64_t rc;
+ 	const unsigned long size = tbl->it_indirect_levels ?
+ 			tbl->it_level_size : tbl->it_size;
+-	const __u64 start_addr = tbl->it_offset << tbl->it_page_shift;
+-	const __u64 win_size = tbl->it_size << tbl->it_page_shift;
+-
+-	pe_info(pe, "Setting up window#%d %llx..%llx pg=%lx\n",
+-		num, start_addr, start_addr + win_size - 1,
+-		IOMMU_PAGE_SIZE(tbl));
++	int64_t rc;
+ 
+ 	/*
+ 	 * Map TCE table through TVT. The TVE index is the PE number
+ 	 * shifted by 1 bit for 32-bits DMA space.
+ 	 */
+-	rc = opal_pci_map_pe_dma_window(phb->opal_id,
++	rc = opal_pci_map_pe_dma_window(pe->phb->opal_id,
+ 			pe->pe_number,
+ 			(pe->pe_number << 1) + num,
+ 			tbl->it_indirect_levels + 1,
+ 			__pa(tbl->it_base),
+ 			size << 3,
+ 			IOMMU_PAGE_SIZE(tbl));
+-	if (rc) {
++	if (rc)
+ 		pe_err(pe, "Failed to configure TCE table, err %lld\n", rc);
++
++	return rc;
++}
++
++/* Tell the firmware that window @num of @pe translates nothing */
++static int64_t pnv_pci_ioda2_unmap_window(struct pnv_ioda_pe *pe, int num)
++{
++	return opal_pci_map_pe_dma_window(pe->phb->opal_id, pe->pe_number,
++			(pe->pe_number << 1) + num,
++			0/* levels */, 0/* table address */,
++			0/* table size */, 0/* page size */);
++}
++
++static long pnv_pci_ioda2_set_window(struct iommu_table_group *table_group,
++		int num, struct iommu_table *tbl)
++{
++	struct pnv_ioda_pe *pe = container_of(table_group, struct pnv_ioda_pe,
++			table_group);
++	struct pnv_phb *phb = pe->phb;
++	int64_t rc;
++	const __u64 start_addr = tbl->it_offset << tbl->it_page_shift;
++	const __u64 win_size = tbl->it_size << tbl->it_page_shift;
++
++	pe_info(pe, "Setting up window#%d %llx..%llx pg=%lx\n",
++		num, start_addr, start_addr + win_size - 1,
++		IOMMU_PAGE_SIZE(tbl));
++
++	rc = pnv_pci_ioda2_map_window(pe, num, tbl);
++	if (rc)
+ 		return rc;
+-	}
+ 
+ 	pnv_pci_link_table_and_group(phb->hose->node, num,
+ 			tbl, &pe->table_group);
+@@ -1445,15 +1465,11 @@ static long pnv_pci_ioda2_unset_window(struct iommu_table_group *table_group,
+ {
+ 	struct pnv_ioda_pe *pe = container_of(table_group, struct pnv_ioda_pe,
+ 			table_group);
+-	struct pnv_phb *phb = pe->phb;
+ 	long ret;
+ 
+ 	pe_info(pe, "Removing DMA window #%d\n", num);
+ 
+-	ret = opal_pci_map_pe_dma_window(phb->opal_id, pe->pe_number,
+-			(pe->pe_number << 1) + num,
+-			0/* levels */, 0/* table address */,
+-			0/* table size */, 0/* page size */);
++	ret = pnv_pci_ioda2_unmap_window(pe, num);
+ 	if (ret)
+ 		pe_warn(pe, "Unmapping failed, ret = %ld\n", ret);
+ 	else
+@@ -2409,6 +2425,82 @@ static void pnv_pci_release_device(struct pci_dev *pdev)
+ 		pnv_ioda_release_pe(pe);
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * Called in the restored kernel after a resume from hibernation. The host
++ * bridges are set up as the kernel that loaded the image left them: its
++ * translation tables, and only the interrupts of the devices it had drivers
++ * for. Give every device group that DMA has been set up for the windows
++ * that this kernel has for it, and no others, and every device group its
++ * interrupts.
++ *
++ * The device groups themselves are taken to be the same in both kernels.
++ */
++static void pnv_pci_ioda_hibernate_restore(void)
++{
++	struct pci_controller *hose;
++	struct pnv_ioda_pe *pe;
++	struct pnv_phb *phb;
++	unsigned int irq;
++	int64_t rc;
++	int i;
++
++	list_for_each_entry(hose, &hose_list, list_node) {
++		phb = hose->private_data;
++		if (phb->type != PNV_PHB_IODA2)
++			continue;
++
++		list_for_each_entry(pe, &phb->ioda.pe_list, list) {
++			if (!pe->dma_setup_done)
++				continue;
++
++			for (i = 0; i < IOMMU_TABLE_GROUP_MAX_TABLES; i++) {
++				struct iommu_table *tbl = pe->table_group.tables[i];
++
++				/* The bypass window takes the place of the second */
++				if (!tbl && i == 1 && pe->tce_bypass_enabled) {
++					pnv_pci_ioda2_set_bypass(pe, true);
++					continue;
++				}
++				if (tbl)
++					rc = pnv_pci_ioda2_map_window(pe, i, tbl);
++				else
++					rc = pnv_pci_ioda2_unmap_window(pe, i);
++				if (rc)
++					pe_err(pe, "Failed to restore DMA window %d, err %lld\n",
++					       i, rc);
++			}
++			pnv_pci_ioda2_tce_invalidate_pe(pe);
++		}
++	}
++
++	/* Which device group each MSI belongs to */
++	for_each_active_irq(irq) {
++		struct msi_desc *desc = irq_get_msi_desc(irq);
++		struct irq_data *d;
++		struct pci_dev *pdev;
++
++		if (!desc || !dev_is_pci(desc->dev))
++			continue;
++		pdev = msi_desc_to_pci_dev(desc);
++		hose = pci_bus_to_host(pdev->bus);
++		phb = hose->private_data;
++		pe = pnv_ioda_get_pe(pdev);
++		if (!pe || pe->mve_number < 0)
++			continue;
++		for (d = irq_get_irq_data(irq); d && d->parent_data; d = d->parent_data)
++			;
++		if (!d)
++			continue;
++		rc = opal_pci_set_xive_pe(phb->opal_id, pe->pe_number,
++					  d->hwirq - phb->msi_base);
++		if (rc)
++			pe_err(pe, "Failed to restore MSI %ld, err %lld\n",
++			       d->hwirq - phb->msi_base, rc);
++	}
++}
++#endif
++
+ static void pnv_pci_ioda_shutdown(struct pci_controller *hose)
+ {
+ 	struct pnv_phb *phb = hose->private_data;
+@@ -2637,6 +2729,9 @@ static void __init pnv_pci_init_ioda_phb(struct device_node *np,
+ 	}
+ 
+ 	INIT_LIST_HEAD(&phb->ioda.pe_list);
++#ifdef CONFIG_HIBERNATION
++	ppc_md.iommu_restore = pnv_pci_ioda_hibernate_restore;
++#endif
+ 	mutex_init(&phb->ioda.pe_list_mutex);
+ 
+ #if 0 /* We should really do that ... */
+-- 
+2.98.0
+

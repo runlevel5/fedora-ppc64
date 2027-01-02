@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Wed, 23 Dec 2026 03:10:00 +1100
+Subject: [PATCH] powerpc/swsusp: Restore PID on resume under radix
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The copy-back in swsusp_arch_resume() runs in the context of the task
+that loaded the image, in the kernel that loaded it. Under radix
+nothing afterwards sets PID for the task that resumes. Printing both
+in do_after_copyback(), in a QEMU pseries guest, gave this in 8
+resumes out of 8 (4 with TCG, 4 with KVM):
+
+  PID register 1, current mm context id 6, task init/1
+
+The kernel puts PID right at the next switch to a different mm. Until
+then every access to user memory, by the task or by the kernel on its
+behalf, goes through the wrong PID. With this patch left out of the
+series, init was killed with SIGSEGV on its way out of the write()
+that started the hibernation, in 8 resumes of 10 under KVM HV on a
+POWER9, and in none of 10 under TCG:
+
+  PM: hibernation: hibernation exit
+  Kernel panic - not syncing: Attempted to kill init! exitcode=0x0000000b
+  [...] get_signal+0xa18/0xb70
+  [...] do_signal+0x78/0x3f0
+  [...] exit_to_user_mode_loop+0xbc/0x8f0
+  [...] syscall_exit_prepare+0x20c/0x500
+  [...] system_call_vectored_common+0x168/0x2ec
+  ---- interrupt: 3000 at 0x100e0178
+
+Call radix__switch_mmu_context() for the current mm. It is done in
+do_after_copyback(), which is the first C code to run in the resumed
+kernel, and not next to the 32-bit switch_mmu_context() call in
+restore_processor_state(), which runs later.
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+ arch/powerpc/kernel/swsusp_64.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index 6cbeea748d3b..160005f13718 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -9,6 +9,7 @@
+ #include <linux/irq.h>
+ #include <linux/sched.h>
+ #include <linux/interrupt.h>
++#include <linux/mmu_context.h>
+ #include <linux/nmi.h>
+ #include <asm/mmu.h>
+ #include <asm/tlbflush.h>
+@@ -19,10 +20,16 @@ void do_after_copyback(void)
+ {
+ #ifdef CONFIG_PPC_BOOK3S_64
+ 	/* Drop the translations of the kernel that loaded the image */
+-	if (radix_enabled())
++	if (radix_enabled()) {
++		/*
++		 * PID still has the value of the task that loaded the image,
++		 * in the kernel that loaded it.
++		 */
++		radix__switch_mmu_context(NULL, current->active_mm);
+ 		tlbiel_all();
+-	else
++	} else {
+ 		slb_flush_and_restore_bolted();
++	}
+ #endif
+ 	iommu_restore();
+ 	touch_softlockup_watchdog();

@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Wed, 23 Dec 2026 03:11:00 +1100
+Subject: [PATCH] powerpc/swsusp: Touch the hard lockup watchdog on resume
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The hard lockup watchdog measures in timebase ticks. A kernel resumed
+from a hibernation image still has the heartbeat time of the moment
+the image was taken, while the timebase now reads whatever it reads in
+the machine that was booted to resume. When that is less than the
+stored heartbeat, the unsigned difference is enormous and the first
+check reports a lockup:
+
+  watchdog: CPU 0 self-detected hard LOCKUP @ pick_eevdf+0xb0/0x310
+  watchdog: CPU 0 TB:14694510923, last heartbeat TB:14785700139 (17582052945076ms ago)
+  watchdog: CPU 0 became unstuck TB:15883470830
+
+That is from a QEMU pseries guest under TCG, where it happened in 2
+resumes of 3 with this patch left out of the series. Under KVM it did
+not happen in 3.
+
+do_after_copyback() already calls touch_softlockup_watchdog(). Call
+touch_nmi_watchdog() instead, which does that and also restarts the
+hard lockup heartbeat of this CPU and clears it from the SMP
+detector's pending set. The other CPUs are offline at this point and
+start their own clocks as they come up.
+
+do_after_copyback() is shared by all 64-bit platforms, so this
+changes what runs on resume on each of them.
+
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+ arch/powerpc/kernel/swsusp_64.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index 160005f13718..c569e11b69f1 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -32,6 +32,6 @@ void do_after_copyback(void)
+ 	}
+ #endif
+ 	iommu_restore();
+-	touch_softlockup_watchdog();
++	touch_nmi_watchdog();
+ 	mb();
+ }

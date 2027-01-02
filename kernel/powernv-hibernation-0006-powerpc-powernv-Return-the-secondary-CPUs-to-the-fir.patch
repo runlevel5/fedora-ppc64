@@ -1,0 +1,319 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 28 Dec 2026 09:43:15 +1100
+Subject: [PATCH] powerpc/powernv: Return the secondary CPUs to the firmware
+ before a resume
+
+Before the image is copied back the kernel that loaded it takes its
+secondary CPUs offline. On PowerNV an offline CPU is not gone: it sleeps
+in pnv_cpu_offline_self(), on a stack and with a PACA that belong to the
+loading kernel, and the copy is about to overwrite both.
+
+Provide hibernate_resume_nonboot_cpu_disable() for PowerNV. It takes the
+secondary CPUs offline as before, but with a flag set that makes them
+give themselves back to the firmware with opal_return_cpu(), as kexec
+does, after their interrupt controller state is torn down. CPUs that
+were offline already are woken so that they do the same. It then waits
+until the firmware no longer reports any of them as started.
+
+A CPU that is in the firmware has to be started again from the
+beginning, so each clears its own cpu_start on the way out, and bringing
+it online asks the firmware to start it. That is what happens in the
+loading kernel should the resume fail. If a CPU cannot be taken offline,
+those that went before it are waited for all the same, so that none is
+still on its way to the firmware when it is brought back, unless it takes
+longer than the five seconds allowed, which is reported.
+
+A CPU that was offline is registered with the firmware as one that the
+decrementer does not wake from a deep stop state, which is undone when it
+leaves pnv_cpu_offline_self() the usual way. Undo it before the CPU is
+given back as well.
+
+A CPU that this kernel never started is left alone.
+
+A CPU that went offline before the idle states were set up waits in a
+loop in pnv_cpu_offline() that only ends when the CPU is wanted online
+again, and that no interrupt wakes. That is where the secondary threads
+are after a boot with nosmt, which starts them and takes them down
+again. Have the loop end for this as well, once the CPUs that were
+online have gone and the others have been woken; without that such a
+CPU does not go, and the resume fails with -EBUSY. A CPU that leaves
+this way goes to the firmware with the interrupt that was meant to
+wake it still pending, which a CPU woken from a stop state has
+cleared; the restored kernel resets XIVE, and a doorbell that is left
+is taken as a spurious one when the CPU is started again.
+
+In the restored kernel the PACAs are those of the image, where the
+secondary CPUs were asleep. Clear cpu_start for them there as well.
+
+With this switched off by a test patch, the secondary CPUs do not come
+back after a resume in QEMU: each in turn fails to come up after 100
+seconds ("Error taking CPU1 up: -2"). The run was stopped after the
+third.
+
+Tested: this runs in the kernel that loads the image, which is gone
+afterwards, so gcov only sees it when the resume is given up. In QEMU
+that was done with test patches: one fails the resume after the CPUs
+have gone, and the loading kernel starts them again and goes on; one
+keeps a CPU from going, and the message is printed, the resume fails
+with -EBUSY and the loading kernel has all its CPUs again. Both were run
+with a CPU offline in the loading kernel, which is woken to go, and the
+first with a loading kernel booted with nosmt, whose parked threads
+leave the wait. A loading kernel booted with nosmt resumes. In a pseries
+guest with the resume given up the same way, the function hands over to
+the generic one.
+
+Not run: the failure to allocate either mask; the case where taking the
+CPUs offline fails, in which those that were offline before are left
+alone; the loop after opal_return_cpu(), which is not meant to be
+reached.
+---
+ arch/powerpc/kernel/swsusp_64.c          |  15 +++
+ arch/powerpc/platforms/powernv/idle.c    |   3 +-
+ arch/powerpc/platforms/powernv/powernv.h |   6 +
+ arch/powerpc/platforms/powernv/smp.c     | 146 +++++++++++++++++++++++
+ 4 files changed, 169 insertions(+), 1 deletion(-)
+
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index a6855f1e3213..7104d0e4f1c7 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -18,6 +18,8 @@
+ #include <asm/firmware.h>
+ #include <asm/powernv.h>
+ #include <asm/reg.h>
++#include <linux/cpumask.h>
++#include <linux/smp.h>
+ 
+ void do_after_copyback(u64 saved_tb);
+ 
+@@ -54,6 +56,19 @@ void do_after_copyback(u64 saved_tb)
+ 	} else {
+ 		slb_flush_and_restore_bolted();
+ 	}
++#endif
++#ifdef CONFIG_PPC_POWERNV
++	/*
++	 * The loading kernel gave the other CPUs back to the firmware. Have
++	 * them started afresh instead of woken from a sleep they are not in.
++	 */
++	if (firmware_has_feature(FW_FEATURE_OPAL)) {
++		int cpu;
++
++		for_each_possible_cpu(cpu)
++			if (cpu != smp_processor_id())
++				paca_ptrs[cpu]->cpu_start = 0;
++	}
+ #endif
+ 	hibernate_resume_timebase(saved_tb);
+ 	iommu_restore();
+diff --git a/arch/powerpc/platforms/powernv/idle.c b/arch/powerpc/platforms/powernv/idle.c
+index 52e4652ce278..a7dee7a19bf4 100644
+--- a/arch/powerpc/platforms/powernv/idle.c
++++ b/arch/powerpc/platforms/powernv/idle.c
+@@ -1074,7 +1074,8 @@ unsigned long pnv_cpu_offline(unsigned int cpu)
+ 		srr1 = power7_offline();
+ 	} else {
+ 		/* This is the fallback method. We emulate snooze */
+-		while (!generic_check_cpu_restart(cpu)) {
++		while (!generic_check_cpu_restart(cpu) &&
++		       !pnv_hibernate_cpus_wanted()) {
+ 			HMT_low();
+ 			HMT_very_low();
+ 		}
+diff --git a/arch/powerpc/platforms/powernv/powernv.h b/arch/powerpc/platforms/powernv/powernv.h
+index 866efdc103fd..9d57103f2f84 100644
+--- a/arch/powerpc/platforms/powernv/powernv.h
++++ b/arch/powerpc/platforms/powernv/powernv.h
+@@ -44,4 +44,10 @@ struct memcons *__init memcons_init(struct device_node *node, const char *mc_pro
+ 
+ void pnv_rng_init(void);
+ 
++#if defined(CONFIG_HIBERNATION) && defined(CONFIG_SMP)
++bool pnv_hibernate_cpus_wanted(void);
++#else
++static inline bool pnv_hibernate_cpus_wanted(void) { return false; }
++#endif
++
+ #endif /* _POWERNV_H */
+diff --git a/arch/powerpc/platforms/powernv/smp.c b/arch/powerpc/platforms/powernv/smp.c
+index b1201dbafcaf..2b346b0709e2 100644
+--- a/arch/powerpc/platforms/powernv/smp.c
++++ b/arch/powerpc/platforms/powernv/smp.c
+@@ -15,6 +15,7 @@
+ #include <linux/init.h>
+ #include <linux/spinlock.h>
+ #include <linux/cpu.h>
++#include <linux/suspend.h>
+ 
+ #include <asm/irq.h>
+ #include <asm/smp.h>
+@@ -164,6 +165,141 @@ static void pnv_flush_interrupts(void)
+ 	}
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * Set while the secondary CPUs are being taken down to resume from a
++ * hibernation image. A CPU that goes offline in the usual way stays asleep
++ * on this kernel's stack, and the image is about to replace that stack. So
++ * give such CPUs back to the firmware; the restored kernel starts them
++ * afresh, as on a first boot.
++ */
++static bool pnv_hibernate_return_cpus;
++/* Set once the CPUs that were offline before are to go as well */
++static bool pnv_hibernate_return_offline;
++
++/*
++ * For the wait in pnv_cpu_offline() that only ends when the CPU is wanted
++ * online again, and that no interrupt wakes: it is wanted for this as well.
++ */
++bool pnv_hibernate_cpus_wanted(void)
++{
++	return READ_ONCE(pnv_hibernate_return_offline);
++}
++
++/* Hand this CPU back to the firmware, the way kexec does. Does not return. */
++static void pnv_hibernate_return_cpu(void)
++{
++	if (xive_enabled())
++		xive_teardown_cpu();
++
++	/*
++	 * If this CPU was offline it is registered as one that the
++	 * decrementer does not wake from a deep stop state. It will be
++	 * started afresh, without passing the place where that is undone.
++	 */
++	pnv_program_cpu_hotplug_lpcr(smp_processor_id(),
++				     mfspr(SPRN_LPCR) | (u64)LPCR_PECE1);
++
++	/*
++	 * Whenever this CPU is wanted again it has to be started by the
++	 * firmware, and not woken from a sleep that it is not in.
++	 */
++	local_paca->cpu_start = 0;
++	/* Nothing of this CPU's may be pending once it is gone */
++	mb();
++	opal_return_cpu();
++	for (;;)
++		;
++}
++
++/* Is the CPU still in the kernel, as far as the firmware knows? */
++static bool pnv_cpu_in_kernel(int cpu)
++{
++	uint8_t status;
++
++	if (opal_query_cpu_status(get_hard_smp_processor_id(cpu), &status) !=
++	    OPAL_SUCCESS)
++		return true;
++
++	return status == OPAL_THREAD_STARTED;
++}
++
++int hibernate_resume_nonboot_cpu_disable(void)
++{
++	cpumask_var_t started, was_offline;
++	int cpu, ret, tries = 0;
++
++	if (!firmware_has_feature(FW_FEATURE_OPAL))
++		return suspend_disable_secondary_cpus();
++
++	if (!alloc_cpumask_var(&started, GFP_KERNEL))
++		return -ENOMEM;
++	if (!alloc_cpumask_var(&was_offline, GFP_KERNEL)) {
++		free_cpumask_var(started);
++		return -ENOMEM;
++	}
++
++	/*
++	 * The CPUs that this kernel has started: those that are online, and
++	 * those offline that are asleep in pnv_cpu_offline_self(). One that
++	 * was never started is not this kernel's to give back.
++	 */
++	cpumask_clear(started);
++	for_each_present_cpu(cpu)
++		if (cpu_online(cpu) || paca_ptrs[cpu]->cpu_start)
++			cpumask_set_cpu(cpu, started);
++	cpumask_andnot(was_offline, started, cpu_online_mask);
++
++	/* The CPUs going offline read it in pnv_cpu_offline_self() */
++	WRITE_ONCE(pnv_hibernate_return_cpus, true);
++	smp_wmb();
++	ret = suspend_disable_secondary_cpus();
++
++	/*
++	 * Wake those that were offline, so that they see the flag, and then
++	 * have those leave that wait without an idle state.
++	 */
++	if (!ret) {
++		for_each_cpu(cpu, was_offline)
++			if (pnv_cpu_in_kernel(cpu))
++				arch_smp_send_reschedule(cpu);
++		WRITE_ONCE(pnv_hibernate_return_offline, true);
++	}
++
++	/*
++	 * Wait for the CPUs to arrive in the firmware, five seconds for all
++	 * of them. If some could not be taken offline, the others that went
++	 * are on their way there all the same, and should have arrived before
++	 * anybody tries to bring them back; those that were offline before
++	 * have not been woken by this then, and stay as they are.
++	 */
++	for_each_cpu(cpu, started) {
++		if (cpu_online(cpu))
++			continue;
++		if (ret && cpumask_test_cpu(cpu, was_offline))
++			continue;
++
++		while (pnv_cpu_in_kernel(cpu) && tries < 5000) {
++			mdelay(1);
++			tries++;
++		}
++		if (pnv_cpu_in_kernel(cpu)) {
++			pr_err("CPU%d did not return to the firmware\n", cpu);
++			if (!ret)
++				ret = -EBUSY;
++		}
++	}
++
++	/* Only now: the last CPU to go may not have looked before */
++	WRITE_ONCE(pnv_hibernate_return_offline, false);
++	WRITE_ONCE(pnv_hibernate_return_cpus, false);
++
++	free_cpumask_var(was_offline);
++	free_cpumask_var(started);
++	return ret;
++}
++#endif
++
+ static void pnv_cpu_offline_self(void)
+ {
+ 	unsigned long srr1, unexpected_mask, wmask;
+@@ -194,6 +330,11 @@ static void pnv_cpu_offline_self(void)
+ 	if (generic_check_cpu_restart(cpu))
+ 		goto out;
+ 
++#ifdef CONFIG_HIBERNATION
++	if (READ_ONCE(pnv_hibernate_return_cpus))
++		pnv_hibernate_return_cpu();
++#endif
++
+ 	unexpected_mask = ~(PACA_IRQ_DEC | PACA_IRQ_HMI | PACA_IRQ_HARD_DIS);
+ 	if (local_paca->irq_happened & unexpected_mask) {
+ 		if (local_paca->irq_happened & PACA_IRQ_EE)
+@@ -217,6 +358,11 @@ static void pnv_cpu_offline_self(void)
+ 	pnv_program_cpu_hotplug_lpcr(cpu, lpcr_val);
+ 
+ 	while (!generic_check_cpu_restart(cpu)) {
++#ifdef CONFIG_HIBERNATION
++		/* Woken to be given back before a resume from hibernation? */
++		if (READ_ONCE(pnv_hibernate_return_cpus))
++			pnv_hibernate_return_cpu();
++#endif
+ 		/*
+ 		 * Clear IPI flag, since we don't handle IPIs while
+ 		 * offline, except for those when changing micro-threading
+-- 
+2.98.0
+

@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Wed, 23 Dec 2026 00:20:19 +1100
+Subject: [PATCH] drm/ast: Fix the DVO and RAMDAC enable writes in POST
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Commit a9fb41b5def8 ("drm/ast: Clear preserved bits from register output
+value") made __ast_write8_i_masked() clear the bits of the output value
+that are within preserve_mask. Before it, the value was OR-ed into the
+register as a whole, and seven callers depend on that: their value lies
+within the mask they pass, so they have not changed the register since.
+
+- VGACRA3 is written with a mask of 0xcf and a value of 0x80 to enable
+  the DVO, in ast_2000_post(), ast_2100_post(), ast_2300_post(),
+  ast_2500_post() and ast_init_dvo(). Bit 7, the DVO enable, keeps its
+  old value.
+- VGACRB6 is written with a mask of 0xff to enable the RAMDAC, in
+  ast_2000_set_def_ext_reg() and ast_2300_set_def_ext_reg(). The mask
+  preserves all of the register.
+
+Pass masks that do not cover the bits to set. For VGACRA3 this is 0x4f,
+which sets bit 7 and clears bits 5 and 4 as the code did before, and as
+xf86-video-ast does with the same mask and value ("enable DVO,
+single-edge"). For VGACRB6 it is the inverse of the value.
+
+The writes are part of POST. The driver runs it at probe if VGA is not
+enabled, at every probe of an AST2600 with ASTDP, and at every resume.
+Nothing else in the driver sets the DVO enable, so a SIL164 transmitter,
+or a DP501 with embedded firmware, is expected to get no signal after
+POST. ast_2000_post() and ast_2100_post() can only reach the write at
+resume: the chips they serve only detect a SIL164 when POST is not
+needed at probe.
+
+Tested on a Raptor Blackbird (AST2500, configured from the device
+tree). VGA was disabled and the bits were cleared before loading the
+driver, to make it run POST, and the registers were read back after it
+had set a mode:
+
+                         VGACRA3   VGACRB6 & 0x24
+  v7.4                     0x08         0x00
+  v7.4 with this patch     0x88         0x24
+
+With __ast_write8_i_masked() as it was before a9fb41b5def8, VGACRA3 is
+0x88 as well.
+
+This covers ast_2500_post() and ast_2300_set_def_ext_reg(); the other
+five writes are changed in the same way and are not tested. The
+Blackbird's transmitter is an IT66121, for which the driver does not
+enable the DVO, so the VGACRA3 values are from a driver changed to
+select AST_TX_SIL164 for the test. The VGACRB6 values need no such
+change. The effect on a display has not been observed: no machine with
+a SIL164 was available.
+
+Fixes: a9fb41b5def8 ("drm/ast: Clear preserved bits from register output value")
+Cc: <stable@vger.kernel.org> # v6.12+
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+ drivers/gpu/drm/ast/ast_2000.c  | 4 ++--
+ drivers/gpu/drm/ast/ast_2100.c  | 2 +-
+ drivers/gpu/drm/ast/ast_2300.c  | 4 ++--
+ drivers/gpu/drm/ast/ast_2500.c  | 2 +-
+ drivers/gpu/drm/ast/ast_dp501.c | 2 +-
+ 5 files changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/ast/ast_2000.c b/drivers/gpu/drm/ast/ast_2000.c
+index 4cf951b3533d..9ba7a26c94ed 100644
+--- a/drivers/gpu/drm/ast/ast_2000.c
++++ b/drivers/gpu/drm/ast/ast_2000.c
+@@ -65,7 +65,7 @@ void ast_2000_set_def_ext_reg(struct ast_device *ast)
+ 
+ 	/* Enable RAMDAC for A1 */
+ 	reg = 0x04;
+-	ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xb6, 0xff, reg);
++	ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xb6, (u8)~reg, reg);
+ }
+ 
+ static const struct ast_dramstruct ast2000_dram_table_data[] = {
+@@ -139,7 +139,7 @@ int ast_2000_post(struct ast_device *ast)
+ 	} else {
+ 		if (ast->tx_chip == AST_TX_SIL164) {
+ 			/* Enable DVO */
+-			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0xcf, 0x80);
++			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0x4f, 0x80);
+ 		}
+ 	}
+ 
+diff --git a/drivers/gpu/drm/ast/ast_2100.c b/drivers/gpu/drm/ast/ast_2100.c
+index 5cf8ad9c3446..6c73aecdc541 100644
+--- a/drivers/gpu/drm/ast/ast_2100.c
++++ b/drivers/gpu/drm/ast/ast_2100.c
+@@ -385,7 +385,7 @@ int ast_2100_post(struct ast_device *ast)
+ 	} else {
+ 		if (ast->tx_chip == AST_TX_SIL164) {
+ 			/* Enable DVO */
+-			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0xcf, 0x80);
++			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0x4f, 0x80);
+ 		}
+ 	}
+ 
+diff --git a/drivers/gpu/drm/ast/ast_2300.c b/drivers/gpu/drm/ast/ast_2300.c
+index cbeac6990c27..1fcfd5be5ad9 100644
+--- a/drivers/gpu/drm/ast/ast_2300.c
++++ b/drivers/gpu/drm/ast/ast_2300.c
+@@ -69,7 +69,7 @@ void ast_2300_set_def_ext_reg(struct ast_device *ast)
+ 	/* Enable RAMDAC for A1 */
+ 	reg = 0x04;
+ 	reg |= 0x20;
+-	ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xb6, 0xff, reg);
++	ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xb6, (u8)~reg, reg);
+ }
+ 
+ /* AST 2300 DRAM settings */
+@@ -1320,7 +1320,7 @@ int ast_2300_post(struct ast_device *ast)
+ 	} else {
+ 		if (ast->tx_chip == AST_TX_SIL164) {
+ 			/* Enable DVO */
+-			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0xcf, 0x80);
++			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0x4f, 0x80);
+ 		}
+ 	}
+ 
+diff --git a/drivers/gpu/drm/ast/ast_2500.c b/drivers/gpu/drm/ast/ast_2500.c
+index 03a67ec9684b..bafa31c0960d 100644
+--- a/drivers/gpu/drm/ast/ast_2500.c
++++ b/drivers/gpu/drm/ast/ast_2500.c
+@@ -566,7 +566,7 @@ int ast_2500_post(struct ast_device *ast)
+ 	} else {
+ 		if (ast->tx_chip == AST_TX_SIL164) {
+ 			/* Enable DVO */
+-			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0xcf, 0x80);
++			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0x4f, 0x80);
+ 		}
+ 	}
+ 
+diff --git a/drivers/gpu/drm/ast/ast_dp501.c b/drivers/gpu/drm/ast/ast_dp501.c
+index 6d6ccfad1415..beb373c3e13a 100644
+--- a/drivers/gpu/drm/ast/ast_dp501.c
++++ b/drivers/gpu/drm/ast/ast_dp501.c
+@@ -408,7 +408,7 @@ static bool ast_init_dvo(struct ast_device *ast)
+ 	ast_moutdwm(ast, AST_REG_SCU02C, scu02c);
+ 
+ 	/* Init VGA DVO Settings */
+-	ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0xcf, 0x80);
++	ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0x4f, 0x80);
+ 	return true;
+ }
+ 

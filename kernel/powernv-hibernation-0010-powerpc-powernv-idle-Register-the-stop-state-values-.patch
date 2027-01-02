@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 28 Dec 2026 09:43:21 +1100
+Subject: [PATCH] powerpc/powernv/idle: Register the stop state values again
+ after resume
+
+For the stop states that lose the registers, the kernel tells the
+firmware at boot what to put back into them on wakeup, with
+opal_slw_set_reg(). One of the values is HSPRG0, the address of the PACA
+of the CPU.
+
+What the firmware has after a resume from hibernation is what the kernel
+that loaded the image gave it, in memory of the firmware that is not
+part of the image. The PACAs of the restored kernel need not be where
+those of the loading kernel were, and a CPU that wakes from such a state
+would then run with the PACA pointer of a kernel that is gone.
+
+Register the values again from a syscore resume operation, which runs
+before the secondary CPUs are started and before the CPU that resumes
+can go idle.
+
+The operation also runs when the kernel goes on after it has made an
+image, or failed to. The secondary CPUs are then asleep in
+pnv_cpu_offline_self(), which has registered an LPCR for each that keeps
+the decrementer from waking it. Leave that as it is: for a CPU that is
+offline and that this kernel has started, register the LPCR without
+LPCR_PECE1. In the restored kernel the secondary CPUs are started
+afresh, and get the value with it.
+
+If the firmware refuses a value, what has not been registered by then,
+for that CPU and those after it, stays as it was, which in a restored
+kernel is what the loading kernel registered. All that is done about it
+is to say so: the stop states stay in use, and a CPU that wakes from one
+of them then has the address of a PACA of the loading kernel.
+
+Tested with gcov on this file on a Blackbird only: QEMU has no stop
+states that lose the registers. Every line that this adds has run there.
+The syscore callback runs in three kernels: the one that made the image,
+straight after, where the CPUs that are offline are asleep and keep
+their value; the restored one; and the loading one if a resume is given
+up. gcov does not see the first after a resume, as the image takes its
+place; a pm_test at the "core" level with 24 of 32 threads offline shows
+that branch taken. The message was made to print with a test switch.
+After the resumes the two deepest states, stop4 and stop5, are in use
+and CPUs go offline and come back.
+---
+ arch/powerpc/platforms/powernv/idle.c | 39 +++++++++++++++++++++++++--
+ 1 file changed, 37 insertions(+), 2 deletions(-)
+
+diff --git a/arch/powerpc/platforms/powernv/idle.c b/arch/powerpc/platforms/powernv/idle.c
+index a7dee7a19bf4..6afb9de52676 100644
+--- a/arch/powerpc/platforms/powernv/idle.c
++++ b/arch/powerpc/platforms/powernv/idle.c
+@@ -12,6 +12,7 @@
+ #include <linux/of.h>
+ #include <linux/device.h>
+ #include <linux/cpu.h>
++#include <linux/syscore_ops.h>
+ 
+ #include <asm/firmware.h>
+ #include <asm/interrupt.h>
+@@ -62,7 +63,7 @@ static bool deepest_stop_found;
+ 
+ static unsigned long power7_offline_type;
+ 
+-static int __init pnv_save_sprs_for_deep_states(void)
++static int pnv_save_sprs_for_deep_states(void)
+ {
+ 	int cpu;
+ 	int rc;
+@@ -81,12 +82,20 @@ static int __init pnv_save_sprs_for_deep_states(void)
+ 	for_each_present_cpu(cpu) {
+ 		uint64_t pir = get_hard_smp_processor_id(cpu);
+ 		uint64_t hsprg0_val = (uint64_t)paca_ptrs[cpu];
++		uint64_t lpcr = lpcr_val;
++
++		/*
++		 * A CPU that is asleep in pnv_cpu_offline_self() must not be
++		 * woken by the decrementer: keep what that has registered.
++		 */
++		if (!cpu_online(cpu) && paca_ptrs[cpu]->cpu_start)
++			lpcr &= ~(u64)LPCR_PECE1;
+ 
+ 		rc = opal_slw_set_reg(pir, SPRN_HSPRG0, hsprg0_val);
+ 		if (rc != 0)
+ 			return rc;
+ 
+-		rc = opal_slw_set_reg(pir, SPRN_LPCR, lpcr_val);
++		rc = opal_slw_set_reg(pir, SPRN_LPCR, lpcr);
+ 		if (rc != 0)
+ 			return rc;
+ 
+@@ -1427,6 +1436,28 @@ static int __init pnv_parse_cpuidle_dt(void)
+ 	return rc;
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * After a resume from hibernation the firmware still has the values that
++ * the kernel which loaded the image gave it for the stop states that lose
++ * the registers, the addresses of that kernel's PACAs among them. Give it
++ * this kernel's, before any CPU can enter such a state.
++ */
++static void pnv_idle_syscore_resume(void *data)
++{
++	if (pnv_save_sprs_for_deep_states())
++		pr_err("Failed to give the firmware the stop state values again; after a resume from hibernation a CPU may wake from a deep stop state with those of the kernel that loaded the image\n");
++}
++
++static const struct syscore_ops pnv_idle_syscore_ops = {
++	.resume = pnv_idle_syscore_resume,
++};
++
++static struct syscore pnv_idle_syscore = {
++	.ops = &pnv_idle_syscore_ops,
++};
++#endif
++
+ static int __init pnv_init_idle_states(void)
+ {
+ 	int cpu;
+@@ -1503,6 +1534,10 @@ static int __init pnv_init_idle_states(void)
+ 			pnv_disable_deep_states();
+ 	}
+ 
++#ifdef CONFIG_HIBERNATION
++	if (supported_cpuidle_states & OPAL_PM_LOSE_FULL_CONTEXT)
++		register_syscore(&pnv_idle_syscore);
++#endif
+ out:
+ 	return 0;
+ }
+-- 
+2.98.0
+

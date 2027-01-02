@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 2 Jan 2027 11:58:13 +1100
+Subject: [PATCH] powerpc/64s/hash: Put the vmemmap entries in again on resume
+ in a guest
+
+The bolted entries for the vmemmap point to the blocks that the kernel
+allocated for it. In a guest the hash table that a resume from
+hibernation finds has those of the kernel that loaded the image, whose
+blocks need not be where the kernel of the image has its own. The struct
+pages would be read from, and written to, memory that is something else.
+
+Put the entries in again from vmemmap_list.
+
+A block that only the loading kernel had stays bolted.
+
+I do not know of a run where the blocks were anywhere else in the two
+boots, and did not manage to make one. What the runs show for this
+patch is that taking the entries out and putting the same ones in does
+no harm: the runs of the two previous patches with all of the patches
+have it, and the runs without it resume as well. The vmemmap has 64K
+pages in all of them; one of 16 MB pages has not been run.
+---
+ arch/powerpc/mm/book3s64/hash_utils.c | 22 ++++++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/arch/powerpc/mm/book3s64/hash_utils.c b/arch/powerpc/mm/book3s64/hash_utils.c
+index 20a5ae9cbd77..e4f21b1f2edf 100644
+--- a/arch/powerpc/mm/book3s64/hash_utils.c
++++ b/arch/powerpc/mm/book3s64/hash_utils.c
+@@ -593,19 +593,37 @@ void hash__hibernate_restore_prepare(void)
+  *
+  * The bolted entries for the linear mapping are the same for both kernels,
+  * which are the same kernel on the same memory, and this is running on
+- * them. Those for the pool of KFENCE are seen to above. What is not bolted
+- * is removed.
++ * them. Those for the vmemmap point to the blocks that the loading kernel
++ * allocated for it, which need not be where this kernel has its own: put in
++ * this kernel's. Those for the pool of KFENCE are seen to above. What is not
++ * bolted is removed.
+  *
+  * This assumes a table of the size that this kernel had, and does nothing
+  * about the few mappings that are bolted before the page tables can be used.
+  */
+ void hash__hibernate_resume_fixup(void)
+ {
++#ifdef CONFIG_SPARSEMEM_VMEMMAP
++	unsigned long size = 1UL << mmu_psize_defs[mmu_vmemmap_psize].shift;
++	struct vmemmap_backing *vb;
++#endif
++
+ 	if (!mmu_hash_ops.hpte_clear_unbolted)
+ 		return;
+ 
+ 	mmu_hash_ops.hpte_clear_unbolted();
+ 	hash_kfence_resume_fixup();
++
++#ifdef CONFIG_SPARSEMEM_VMEMMAP
++	for (vb = vmemmap_list; vb; vb = vb->list) {
++		mmu_hash_ops.hpte_removebolted(vb->virt_addr, mmu_vmemmap_psize,
++					       mmu_kernel_ssize);
++		if (htab_bolt_mapping(vb->virt_addr, vb->virt_addr + size,
++				      vb->phys, pgprot_val(PAGE_KERNEL),
++				      mmu_vmemmap_psize, mmu_kernel_ssize) < 0)
++			panic("hibernation: unable to map the vmemmap again");
++	}
++#endif
+ }
+ #endif
+ 
+-- 
+2.98.0
+

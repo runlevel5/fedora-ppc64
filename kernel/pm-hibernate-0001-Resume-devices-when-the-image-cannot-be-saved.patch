@@ -1,0 +1,204 @@
+From 53eb61125efe9f76bf5b5233b8ebdabafd5b348f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Fri, 25 Dec 2026 09:46:48 +1100
+Subject: [RFC PATCH] PM: hibernate: Resume devices when the image cannot be
+ saved
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+After the hibernation image has been created, devices are thawed so the
+image can be written. Since commit 530694f54dd5 ("drm/amdgpu: do not
+resume device in thaw for normal hibernation") amdgpu leaves its device
+suspended in ->thaw() in that case, as it is not needed for writing the
+image, using pm_hibernate_is_recovering() from commit c2aaddbd2ded ("PM:
+hibernate: add new api pm_hibernate_is_recovering()") to tell it from
+an error.
+
+If swsusp_write() then fails, hibernate() frees the image, thaws tasks
+and returns without calling into drivers again. The device stays
+suspended while user space carries on using it.
+
+On a POWER9 PowerNV machine with a Radeon RX 6600 XT and a GNOME session
+running, an image that did not fit in swap gave:
+
+  PM: Image saving failed: -28
+  [...]
+  amdgpu: Move buffer fallback to memcpy unavailable
+  [...]
+  EEH: Frozen PHB#0-PE#0 detected
+  [...]
+  amdgpu 0000:03:00.0: ring sdma1 timeout, signaled seq=3896, emitted seq=3898
+  amdgpu 0000:03:00.0: Starting sdma1 ring reset
+
+and the device did not come back.
+
+When the image cannot be saved, run the ->poweroff() callbacks followed
+by the ->restore() callbacks before tasks are thawed, like
+hibernation_platform_enter() does when it fails. amdgpu skips
+->poweroff() for a device it left suspended and resumes it in
+->restore(). Wakeup event checking is switched off and recorded wakeups
+are cleared first, so that an event from the failed transition does not
+abort the pass.
+
+This is not free, and it is a sequence drivers have not seen before on
+this path:
+
+ - Every device goes through ->poweroff() and ->restore(). On the test
+   machine USB devices are reset, the NVMe controller is shut down and
+   reset, and the network link, which went down at freeze, comes back
+   about four seconds later than it did before.
+ - In shutdown mode ->poweroff() was not called at all after a failed
+   write.
+ - The pass runs after platform_end() and without the ->begin(),
+   ->recover() and ->end() platform calls that
+   hibernation_platform_enter() makes around the same callbacks.
+ - A wakeup event that arrives during the pass (the power button, for
+   one) still aborts it. Devices whose ->poweroff() callback has not
+   run by then are not restored. The same holds if another device's
+   callback fails first.
+
+Resuming the device from the driver's PM_POST_HIBERNATION notifier was
+tried first. It is too late: tasks are already running, and with a
+compositor the device failed again about two seconds after the resume.
+
+Not changed here, although they can leave a device in the same state:
+
+ - user space hibernation: snapshot_release() and the SNAPSHOT_UNFREEZE,
+   SNAPSHOT_FREE and SNAPSHOT_POWER_OFF ioctls;
+ - hibernate_quiet_exec() (used by nvdimm);
+ - test_resume mode when the image cannot be checked or read back;
+ - power_down() when hibernation_platform_enter() is aborted before the
+   device's ->poweroff() callback has run.
+
+Tested on a Raptor Blackbird (POWER9, PowerNV) with v7.4 plus
+work-in-progress PowerNV hibernation patches and two amdgpu patches that
+reset the GPU at freeze, and in QEMU powernv9. In both, the swap of the
+resume device is switched off before hibernating, so swsusp_write()
+fails with "Cannot find swap device" before any I/O; the -ENOSPC failure
+above was not repeated. No test had a wakeup event pending or arriving.
+
+On the Blackbird, with a GNOME session on the Radeon, the devices are
+resumed and tasks are thawed 3.7 s after the failure. The session was
+still usable afterwards, and in the following 30 s the kernel logged
+only the network link coming up. Its windows had moved to another
+monitor. In QEMU the ->poweroff() and ->restore() callbacks of an NVMe
+device run and the device works afterwards. Not tested: any machine
+with ACPI.
+
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+
+Notes:
+    This is an RFC: I am asking where the fix belongs as much as proposing
+    one.
+    
+    include/linux/pm.h (v7.4) says of ->thaw():
+    
+      "Undo the changes made by the preceding @freeze(), so the device can
+       be operated in the same way as immediately before the call to
+       @freeze()."
+    
+    530694f54dd5 skips the resume in amdgpu's ->thaw() once an image has
+    been created, which saves a lot of time on machines with much VRAM.
+    That leaves a gap when the image is then not saved, because nothing
+    calls the driver again. I can see these ways to close it:
+    
+    1. In the core, as in this patch. It covers any driver that uses
+       pm_hibernate_is_recovering() the same way (amdgpu is the only caller
+       in v7.4). The costs and the cases it does not cover are listed in
+       the changelog. I am unsure whether the pass should be wrapped in the
+       platform ->begin()/->end() calls as in hibernation_platform_enter();
+       I have no ACPI machine to try it on.
+    
+    2. In amdgpu, by resuming the device when the hibernation is abandoned.
+       I tried this from the PM_POST_HIBERNATION notifier. It worked from a
+       text console but not with a compositor running, because tasks are
+       thawed before the notifier is called. I have not found an earlier
+       place a driver can hook.
+    
+    3. A new notifier event or callback issued before thaw_processes() when
+       the image is not going to be used, so that only drivers that skipped
+       the resume do any work. That would avoid the cost of 1 and could
+       cover the other exits too.
+    
+    If 2 or 3 is preferred I am happy to drop this patch and to test
+    whatever replaces it. The amdgpu maintainers and the author and
+    reviewers of 530694f54dd5 are in Cc for that reason.
+    
+    There is no Fixes: tag on purpose. The gap dates from 530694f54dd5, but
+    this changes what every machine does after a failed image write and I
+    do not think it is stable material as it stands.
+    
+    About the testing:
+    
+    - The test machine has no ACPI, and amdgpu needed two further fixes
+      there before it survived a freeze at all. I will send those to
+      amd-gfx separately; they do not touch this code. A test on an x86
+      machine with a discrete Radeon (hibernate with too little swap, or
+      with swap switched off) would be very welcome.
+    - The QEMU runs (TCG) print "hard LOCKUP" reports from the powerpc
+      watchdog, one of them 14 ms after this code starts. The same reports
+      appear without the patch, during boot and during image creation, and
+      none appear on the real machine, so I have treated them as an
+      emulation artefact and not looked further.
+
+ kernel/power/hibernate.c | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/kernel/power/hibernate.c b/kernel/power/hibernate.c
+index e365e440cd52..c8dcd25791a1 100644
+--- a/kernel/power/hibernate.c
++++ b/kernel/power/hibernate.c
+@@ -762,6 +762,37 @@ static int load_image_and_restore(void)
+ #define COMPRESSION_ALGO_LZO "lzo"
+ #define COMPRESSION_ALGO_LZ4 "lz4"
+ 
++/**
++ * hibernation_recover_devices - Resume devices after a failed image save.
++ *
++ * Once the image has been created, a driver may leave its device quiescent in
++ * ->thaw() if the device is not needed for saving the image, on the assumption
++ * that the system is about to power off.  If the image cannot be saved after
++ * all, run the ->poweroff() callbacks followed by the ->restore() callbacks,
++ * like hibernation_platform_enter() does when it fails, so that such a device
++ * is resumed before tasks are thawed.
++ *
++ * A device is only restored if its ->poweroff() callback has run, so this does
++ * not help if that pass is aborted by another device.
++ */
++static void hibernation_recover_devices(void)
++{
++	int error;
++
++	pr_info("Image not saved, resuming devices\n");
++
++	/* Do not let a wakeup event recorded earlier abort the pass. */
++	events_check_enabled = false;
++	pm_wakeup_clear(0);
++
++	console_suspend_all();
++	error = dpm_suspend_start(PMSG_HIBERNATE);
++	if (error)
++		pr_err("Some devices may not have been resumed: %d\n", error);
++	dpm_resume_end(PMSG_RESTORE);
++	console_resume_all();
++}
++
+ /**
+  * hibernate - Carry out system hibernation, including saving the image.
+  */
+@@ -851,6 +882,8 @@ int hibernate(void)
+ 				snapshot_test = true;
+ 			else
+ 				power_down();
++		} else {
++			hibernation_recover_devices();
+ 		}
+ 		in_suspend = 0;
+ 		pm_restore_gfp_mask();
+
+base-commit: 87b69755cfd30f028f8f8822a7f1ea88036f7d88
+-- 
+2.56.1
+

@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 2 Jan 2027 11:56:08 +1100
+Subject: [PATCH] powerpc/swsusp: Touch the hard lockup watchdog after making
+ the image
+
+The hard lockup watchdog of a CPU compares the timebase with that of
+its last heartbeat, from a decrementer interrupt that arrives while
+interrupts are soft-disabled. The heartbeat comes from an hrtimer on the
+monotonic clock. The image is made with interrupts hard disabled and
+timekeeping suspended, so the hrtimer is not due any sooner when
+interrupts are enabled again, while the timebase has gone on. When
+making the image took long enough, a decrementer interrupt that is taken
+soft-disabled before the hrtimer next runs finds the heartbeat too old:
+
+  Enabling non-boot CPUs ...
+  watchdog: CPU 0 self-detected hard LOCKUP @ tick_nohz_idle_enter+0x58/0xb0
+  watchdog: CPU 0 TB:87357836794, last heartbeat TB:82037396031 (10391ms ago)
+  ...
+  watchdog: CPU 0 became unstuck TB:87870563933
+
+which is a panic with hardlockup_panic set. The heartbeat is from where
+mark_free_pages() last touched the watchdog, not from the start.
+
+Call touch_nmi_watchdog() in restore_processor_state(), which is the
+first thing create_image() does after the image is made. That is also
+the first thing the kernel of an image does after do_after_copyback(),
+with interrupts still hard disabled, so the call there, which
+"powerpc/swsusp: Touch the hard lockup watchdog on resume" added for a
+timebase that is lower than the heartbeat after a resume, is not needed
+any more: remove it.
+
+This could be done in create_image() for all architectures instead. It
+is here because a watchdog that goes by a clock which does not stop
+with timekeeping is particular to this one, as far as I can see.
+
+Seen with QEMU (powernv9, TCG, 32 CPUs, 160G), where making the image
+takes over 13 seconds: the report above in each of two hibernations
+without this, none in two with it, nor in one with the call added and
+the other left in place. Of the resumes, where the call that this
+removes was needed in a pseries guest under TCG: none of 16 resumes of
+such a guest with this had a report, 12 with XIVE and 4 with XICS.
+A resume of powernv9 in QEMU with this, and one from power off and
+one in place on a Blackbird, had no report either.
+---
+ arch/powerpc/kernel/swsusp.c    | 7 +++++++
+ arch/powerpc/kernel/swsusp_64.c | 2 --
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/arch/powerpc/kernel/swsusp.c b/arch/powerpc/kernel/swsusp.c
+index 8f749243575e..3f6f73ea1608 100644
+--- a/arch/powerpc/kernel/swsusp.c
++++ b/arch/powerpc/kernel/swsusp.c
+@@ -8,6 +8,7 @@
+ #include <linux/sched.h>
+ #include <linux/suspend.h>
+ #include <linux/init.h>
++#include <linux/nmi.h>
+ #include <linux/of.h>
+ #include <linux/pfn.h>
+ #include <linux/printk.h>
+@@ -49,6 +50,12 @@ void restore_processor_state(void)
+ #ifdef CONFIG_PPC32
+ 	switch_mmu_context(current->active_mm, current->active_mm, NULL);
+ #endif
++	/*
++	 * The hard lockup watchdog goes by the timebase. Where the image has
++	 * just been made, that went on while the timer that feeds the watchdog
++	 * did not run; in the kernel of an image it can be that of another boot.
++	 */
++	touch_nmi_watchdog();
+ }
+ 
+ /*
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index 6061ae9303b6..b581b2d264ee 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -10,7 +10,6 @@
+ #include <linux/sched.h>
+ #include <linux/interrupt.h>
+ #include <linux/mmu_context.h>
+-#include <linux/nmi.h>
+ #include <linux/suspend.h>
+ #include <linux/utsname.h>
+ #include <linux/version.h>
+@@ -104,7 +103,6 @@ void do_after_copyback(u64 saved_tb)
+ 	iommu_restore();
+ 	if (xive_enabled())
+ 		xive_hibernate_resume();
+-	touch_nmi_watchdog();
+ 	mb();
+ }
+ 
+-- 
+2.98.0
+

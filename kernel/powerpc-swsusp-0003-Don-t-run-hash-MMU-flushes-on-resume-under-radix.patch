@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Thu, 17 Dec 2026 01:23:08 +1100
+Subject: [PATCH] powerpc/swsusp: Don't run hash MMU flushes on resume under
+ radix
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+After copying the image back, swsusp_arch_resume() flushes the TLB with
+the tlbia macro and then calls slb_flush_and_restore_bolted(). Both are
+for the hash MMU.
+
+tlbia expands to a loop of old-format tlbie instructions. A radix
+pseries guest under QEMU's TCG takes a program check on the first one:
+
+  Oops: Exception in kernel mode, sig: 4 [#1]
+  NIP [c0000000001538d4] nothing_to_copy+0x38/0x108
+  LR [c00000000033d690] resume_target_kernel+0x190/0x230
+
+slb_flush_and_restore_bolted() has no business running under radix
+either, where there is no SLB.
+
+Keep tlbia for hash on bare metal only. Move the rest to
+do_after_copyback() and choose there: tlbiel_all() under radix, the SLB
+flush under hash.
+
+Under KVM HV on a POWER9 the same guest executes the loop without
+trapping, and stops at the next problem. The loop does nothing useful
+for it there either.
+
+What hash executes on bare metal is unchanged. A hash guest no longer
+executes the tlbie, but I do not expect it to resume: hash is not
+tested at all, in a guest or on bare metal.
+
+With this patch the guest under TCG gets as far as the one under KVM,
+to the next problem, which a later patch deals with.
+
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+ arch/powerpc/kernel/swsusp_64.c    |  9 +++++++++
+ arch/powerpc/kernel/swsusp_asm64.S | 10 +++++++---
+ 2 files changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index 50fa8fc9ef95..6cbeea748d3b 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -10,11 +10,20 @@
+ #include <linux/sched.h>
+ #include <linux/interrupt.h>
+ #include <linux/nmi.h>
++#include <asm/mmu.h>
++#include <asm/tlbflush.h>
+ 
+ void do_after_copyback(void);
+ 
+ void do_after_copyback(void)
+ {
++#ifdef CONFIG_PPC_BOOK3S_64
++	/* Drop the translations of the kernel that loaded the image */
++	if (radix_enabled())
++		tlbiel_all();
++	else
++		slb_flush_and_restore_bolted();
++#endif
+ 	iommu_restore();
+ 	touch_softlockup_watchdog();
+ 	mb();
+diff --git a/arch/powerpc/kernel/swsusp_asm64.S b/arch/powerpc/kernel/swsusp_asm64.S
+index d977cc44a6ce..68a7aaef2933 100644
+--- a/arch/powerpc/kernel/swsusp_asm64.S
++++ b/arch/powerpc/kernel/swsusp_asm64.S
+@@ -13,6 +13,8 @@
+ #include <asm/ppc_asm.h>
+ #include <asm/asm-offsets.h>
+ #include <asm/feature-fixups.h>
++#include <asm/firmware.h>
++#include <asm/mmu.h>
+ 
+ /*
+  * Structure for storing CPU registers on the save area.
+@@ -178,7 +180,12 @@ nothing_to_copy:
+ 
+ 	sync
+ 
++	/* The old-format tlbie is for hash, and traps in a guest */
++BEGIN_MMU_FTR_SECTION
++BEGIN_FW_FTR_SECTION_NESTED(96)
+ 	tlbia
++END_FW_FTR_SECTION_NESTED(FW_FEATURE_LPAR, 0, 96)
++END_MMU_FTR_SECTION_IFCLR(MMU_FTR_TYPE_RADIX)
+ #endif
+ 
+ 	LOAD_REG_ADDR(r11, swsusp_save_area)
+@@ -253,9 +260,6 @@ END_FW_FTR_SECTION_IFCLR(FW_FEATURE_LPAR)
+ 	sync
+ 
+ 	addi	r1,r1,-128
+-#ifdef CONFIG_PPC_BOOK3S_64
+-	bl	slb_flush_and_restore_bolted
+-#endif
+ 	bl	do_after_copyback
+ 	addi	r1,r1,128
+ 
