@@ -4,9 +4,6 @@ Date: Sat, 2 Jan 2027 01:14:10 +1100
 Subject: [PATCH] powerpc/perf/imc: Set the counters up again after a resume
  from hibernation
 
-DRAFT - the tests below were made before the syscore suspend operation
-was added and have to be redone.
-
 The kernel allocates a page for the counters of each core and gives its
 address to the firmware with opal_imc_counters_init() when the first CPU
 of the core comes online for the first time. The firmware writes it to
@@ -85,16 +82,12 @@ What this does not do:
 
 On a Blackbird (POWER9, 8 cores, SMT4, one chip), with a core_imc event
 on all CPUs and a nest event open across a hibernation with the machine
-powered off, and one core offline across it:
+powered off:
 
 - PDBAR of each core, read with getscom before and after. Without
-  this, in a run with all cores online, 7 of the 8 had another address
-  after the resume than before (the eighth was given the same address
-  by both kernels). With this, the 7 cores that were online have the
-  address they had before. The core that was offline has the other
-  kernel's, also after an event was opened for one of its CPUs, which
-  fails as it did before because the CPU is offline, and its own once
-  it is brought online. It counts then.
+  this, 7 of the 8 had another address after the resume than before
+  (the eighth was given the same address by both kernels). With this,
+  none has.
 
 - The nest event: without the nest part of this it read 0 in every
   interval after the resume, and so did a second one opened while it
@@ -105,15 +98,25 @@ powered off, and one core offline across it:
   jump in what it reports, and events started after the resume count
   on all 8 cores.
 
-And through two resumes in place with a trace_imc event open on all
-CPUs: the register that enables the counters of the core of the CPU
-that resumes reads the same after the resume as before, enabled. With
-an earlier version that did not look at trace mode the event had no
-samples after the resume.
+The same through a resume in place.
 
-All lines that this adds ran in that, but those for a firmware call
-that fails and those that fail an event for a marked core where tasks
-are switched. Not tested: more than one chip.
+With the version before the last, which did not have the syscore
+suspend operation yet:
+
+- One core offline across a hibernation with the machine powered off.
+  It has the other kernel's address after the resume, also after an
+  event was opened for one of its CPUs, which fails as it did before
+  because the CPU is offline, and its own once it is brought online.
+  It counts then.
+
+- Two resumes in place with a trace_imc event open on all CPUs: the
+  register that enables the counters of the core of the CPU that
+  resumes reads the same after the resume as before, enabled.
+
+All lines that this adds ran in those runs, but those for a firmware
+call that fails and those that fail an event for a marked core where
+tasks are switched. Not tested: more than one chip, and a kernel that
+loads an image while it has events of its own.
 ---
  arch/powerpc/include/asm/imc-pmu.h |   2 +
  arch/powerpc/perf/imc-pmu.c        | 167 +++++++++++++++++++++++++++++
