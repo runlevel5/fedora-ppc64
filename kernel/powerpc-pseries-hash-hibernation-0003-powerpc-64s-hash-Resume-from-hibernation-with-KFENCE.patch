@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 2 Jan 2027 11:58:11 +1100
+Subject: [PATCH] powerpc/64s/hash: Resume from hibernation with KFENCE in a
+ hash guest
+
+With KFENCE a hash guest never resumes. The image is copied back through
+the linear mapping, over the pool of the kernel that loads it, which has
+pages of it unmapped. The copy faults, and the fault handler goes by an
+array that the copy is overwriting:
+
+  BUG: KFENCE: invalid write in copy_page_loop+0x4/0x1c
+
+without end.
+
+In the kernel that loads an image, map all of the KFENCE pool before the
+copy.
+
+In the kernel of the image, where the hash table is the hypervisor's,
+put the entries for the pool in as that kernel has them. They are bolted,
+and put in and taken out as objects are allocated and freed; the table
+has the state of the other kernel, now with all of the pool mapped, and
+in slots that the kernel of the image does not know.
+
+What this does not do:
+
+- Bare metal with the hash MMU, where the hash table is memory of the
+  kernel and is copied back with the rest of the image. It has not been
+  run with this patch. Without it, QEMU's powernv9 with hash and
+  KFENCE, on top of PowerNV patches that are not posted, resumed in six
+  runs of six with no KFENCE report from the copy; one of the six had
+  the patches that keep the snapshot off the unmapped pages. As far as
+  I can tell that is down to where things are. In the four runs where
+  I had the addresses printed, the hash table is allocated just above
+  the pool. Both are reserved in the loading kernel, so their pages
+  are among those that are copied back at the end, and that copy goes
+  from the top of memory down: the table of the image is in place
+  before the pool is written, and it has the pages of the pool mapped
+  that the image has. Nothing makes sure of that order.
+
+- The task that resumes may have its stack in the KFENCE pool. The
+  entry for that page is left alone, with the slot that the table has
+  for it unknown to the kernel: when the stack is freed the page stays
+  mapped, and when the object is used again it gets a second entry.
+
+- Making the image still reads the pages of the pool that are not
+  mapped, with a KFENCE report for each, 270 to 300 per image in the
+  runs below. That is for "powerpc/64s: Tell the hibernation snapshot
+  which pages KFENCE has unmapped" to stop, which these runs did not
+  have.
+
+Tested as the previous patch was, with KFENCE on. Runs that resume with
+the three devices working:
+
+- Without these patches: 0 of 8 under TCG and 0 of 4 under KVM.
+- With this and the two before it: 12 of 12 under TCG, 8 of 8 under
+  KVM, and 4 of 4 under TCG with KFENCE off.
+- With the next patch as well: 8 of 8 and 8 of 8, and with a version
+  that did not yet leave the page of the stack alone, 16 of 16 and 12
+  of 12. Nothing shows that a stack was in the pool in any run.
+---
+ arch/powerpc/include/asm/book3s/64/mmu-hash.h |  1 +
+ arch/powerpc/kernel/swsusp_64.c               |  4 ++
+ arch/powerpc/kernel/swsusp_asm64.S            |  2 +-
+ arch/powerpc/mm/book3s64/hash_utils.c         | 71 ++++++++++++++++++-
+ 4 files changed, 76 insertions(+), 2 deletions(-)
+
+diff --git a/arch/powerpc/include/asm/book3s/64/mmu-hash.h b/arch/powerpc/include/asm/book3s/64/mmu-hash.h
+index ac03c0ec933c..8561c2b125eb 100644
+--- a/arch/powerpc/include/asm/book3s/64/mmu-hash.h
++++ b/arch/powerpc/include/asm/book3s/64/mmu-hash.h
+@@ -178,6 +178,7 @@ struct mmu_hash_ops {
+ };
+ extern struct mmu_hash_ops mmu_hash_ops;
+ 
++void hash__hibernate_restore_prepare(void);
+ void hash__hibernate_resume_fixup(void);
+ 
+ struct hash_pte {
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index d48a942213da..9446d092dbea 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -23,6 +23,10 @@ int swsusp_copy_back(void);
+ /* Nothing can fail from here on: swsusp_copy_back() ends in the kernel of the image */
+ int swsusp_arch_resume(void)
+ {
++#ifdef CONFIG_PPC_BOOK3S_64
++	if (!radix_enabled())
++		hash__hibernate_restore_prepare();
++#endif
+ 	return swsusp_copy_back();
+ }
+ 
+diff --git a/arch/powerpc/kernel/swsusp_asm64.S b/arch/powerpc/kernel/swsusp_asm64.S
+index c8e502c3bab1..12f2ffab78cc 100644
+--- a/arch/powerpc/kernel/swsusp_asm64.S
++++ b/arch/powerpc/kernel/swsusp_asm64.S
+@@ -161,7 +161,7 @@ END_FTR_SECTION_IFSET(CPU_FTR_ALTIVEC)
+ 	 * mapping, and real mode ignores the top bits of those.
+ 	 *
+ 	 * Radix only: a hash guest cannot reach all of its memory in real
+-	 * mode.
++	 * mode. swsusp_arch_resume() maps the pool of KFENCE for it.
+ 	 *
+ 	 * MSR[RI] is cleared here and stays clear until MSR is restored
+ 	 * from the save area below. A machine check or system reset taken
+diff --git a/arch/powerpc/mm/book3s64/hash_utils.c b/arch/powerpc/mm/book3s64/hash_utils.c
+index ace7d6d9d5cc..20a5ae9cbd77 100644
+--- a/arch/powerpc/mm/book3s64/hash_utils.c
++++ b/arch/powerpc/mm/book3s64/hash_utils.c
+@@ -507,7 +507,68 @@ static int hash_kfence_map_pages(struct page *page, int numpages, int enable)
+ 	local_irq_restore(flags);
+ 	return 0;
+ }
++
++#ifdef CONFIG_HIBERNATION
++/*
++ * An image is copied back through the linear mapping, over the pool of the
++ * kernel that loads it as well. Map all of the pool for that: a fault in the
++ * copy is taken with the memory half this kernel's and half the image's.
++ */
++static void hash_kfence_restore_prepare(void)
++{
++	unsigned long lmi;
++
++	if (!__kfence_pool)
++		return;
++
++	for (lmi = 0; lmi < linear_map_kf_hash_count; lmi++)
++		kernel_map_linear_page((unsigned long)__kfence_pool +
++				       (lmi << PAGE_SHIFT), lmi,
++				       linear_map_kf_hash_slots,
++				       &linear_map_kf_hash_lock);
++}
++
++/*
++ * The entries for the pages of the pool are bolted, and put in and taken
++ * out as objects are allocated and freed. What the table has for them after
++ * a resume is what the kernel that loaded the image left: make it what
++ * linear_map_kf_hash_slots says, which has the slots of entries that are no
++ * longer there.
++ */
++static void hash_kfence_resume_fixup(void)
++{
++	unsigned long stack = current_stack_pointer & PAGE_MASK;
++	unsigned long vaddr, lmi;
++	bool mapped;
++
++	if (!__kfence_pool)
++		return;
++
++	for (lmi = 0; lmi < linear_map_kf_hash_count; lmi++) {
++		vaddr = (unsigned long)__kfence_pool + (lmi << PAGE_SHIFT);
++		mapped = linear_map_kf_hash_slots[lmi] & 0x80;
++
++		/*
++		 * A stack can be an object of the pool. The page that this
++		 * runs on is mapped in both kernels: leave its entry, which
++		 * is not in the slot that the array has for it.
++		 */
++		if (vaddr == stack)
++			continue;
++
++		mmu_hash_ops.hpte_removebolted(vaddr, mmu_linear_psize,
++					       mmu_kernel_ssize);
++		linear_map_kf_hash_slots[lmi] = 0;
++		if (mapped)
++			kernel_map_linear_page(vaddr, lmi,
++					       linear_map_kf_hash_slots,
++					       &linear_map_kf_hash_lock);
++	}
++}
++#endif
+ #else
++static inline void hash_kfence_restore_prepare(void) {}
++static inline void hash_kfence_resume_fixup(void) {}
+ static inline void hash_kfence_alloc_pool(void) {}
+ static inline void hash_kfence_map_pool(void) {}
+ static inline void hash_kfence_add_slot(phys_addr_t paddr, int slot) {}
+@@ -519,6 +580,12 @@ hash_kfence_map_pages(struct page *page, int numpages, int enable)
+ #endif
+ 
+ #ifdef CONFIG_HIBERNATION
++/* In the kernel that loads a hibernation image, before it is copied back */
++void hash__hibernate_restore_prepare(void)
++{
++	hash_kfence_restore_prepare();
++}
++
+ /*
+  * The kernel of a hibernation image has just been put back. Where the hash
+  * table is the hypervisor's it is not part of the image, and has the entries
+@@ -526,7 +593,8 @@ hash_kfence_map_pages(struct page *page, int numpages, int enable)
+  *
+  * The bolted entries for the linear mapping are the same for both kernels,
+  * which are the same kernel on the same memory, and this is running on
+- * them. What is not bolted is removed.
++ * them. Those for the pool of KFENCE are seen to above. What is not bolted
++ * is removed.
+  *
+  * This assumes a table of the size that this kernel had, and does nothing
+  * about the few mappings that are bolted before the page tables can be used.
+@@ -537,6 +605,7 @@ void hash__hibernate_resume_fixup(void)
+ 		return;
+ 
+ 	mmu_hash_ops.hpte_clear_unbolted();
++	hash_kfence_resume_fixup();
+ }
+ #endif
+ 
+-- 
+2.98.0
+

@@ -1,0 +1,111 @@
+From 18bb85e60152f572beb6913829d1fd15c05a9a11 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Wed, 23 Dec 2026 19:14:29 +1100
+Subject: [PATCH] driver core: Don't reorder deferred devices while probing is
+ blocked
+
+deferred_probe_work_func() moves every device it retries to the end of
+dpm_list with device_pm_move_to_tail(), together with its children and
+consumers, before it calls the probe. During a system sleep transition
+probing is blocked, so the probe only returns -EPROBE_DEFER again, but
+the move has been done by then.
+
+At that point the devices are not on dpm_list: the PM core has them on
+dpm_prepared_list, dpm_suspended_list, dpm_late_early_list or
+dpm_noirq_list, depending on how far the transition has got.
+device_pm_move_last() takes them off that list. The resume phases and
+dpm_complete() walk those lists, so the moved devices get neither their
+resume callbacks nor ->complete(), stay marked as prepared and
+suspended, and keep the runtime PM reference taken in device_prepare().
+Nothing reports it.
+
+The work can run in the middle of a transition because
+deferred_probe_timeout_work_func() triggers it from a timer. With
+CONFIG_MODULES the default is for it to expire 10 seconds after the
+last driver was registered.
+
+With v7.4 in QEMU (powernv9, where the six PCI root ports stay on the
+deferred list waiting for a supplier), suspending the devices about 9
+seconds after boot with pm_test set to "devices", a pm_test_delay of 15
+and initcall_debug:
+
+  PM: suspend entry (s2idle)
+  PM: suspend debug: Waiting for 15 second(s).
+  probe of 0000:00:00.0 with driver shpchp returned -517 after 17 usecs
+  [and the other five]
+  pci 0000:00:00.0: deferred probe pending: (reason unknown)
+  [and the other five]
+  PM: suspend exit
+
+15 devices are then not resumed: the root ports, the NVMe controller,
+the network card and the xHCI controller behind them, and the USB and
+SCSI devices below that. With deferred_probe_timeout=1, which makes the
+timer expire before the suspend, all of them are. Afterwards the NVMe
+driver has no interrupts requested, reads from the NVMe and USB disks
+hang, the network card does not answer, and a power-off hangs in the
+shutdown of the NVMe controller. With this patch all 15 are resumed and
+work.
+
+I found this with hibernation, in out-of-tree work for PowerNV: there
+the timer expired between the restore of the image and
+dpm_resume_noirq(), and 53 of the 378 devices on dpm_noirq_list were
+gone from it.
+
+Stop processing the list while probing is blocked. The devices stay on
+deferred_probe_active_list, and device_unblock_probing() triggers the
+work again once the transition is over. device_block_probing() waits
+for the work with wait_for_device_probe() after setting
+defer_all_probes, which is what really_probe() already relies on when
+it tests the flag.
+
+If the timer expires during a transition, the "deferred probe pending"
+warnings are no longer printed at all: the timer work moves every
+deferred device to the active list before it prints them, they now stay
+there until the transition is over, and the timer does not run again.
+The rest of that work, fw_devlink_drivers_done() and
+fw_devlink_probing_done(), still runs in the middle of the transition
+as before. Keeping that work out of a transition altogether would be a
+separate change.
+
+device_link_add() and device_move() can reorder dpm_list too. They are
+not reached from a blocked probe and are not changed here.
+
+The reordering was added by the commit below. The flag tested here came
+later, with commit 013c074f8642 ("PM / sleep: prohibit devices probing
+during suspend/hibernation").
+
+Fixes: 8153584e3fdf ("driver core: Move deferred devices to the end of dpm_list before probing")
+Cc: stable@vger.kernel.org
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+ drivers/base/dd.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/base/dd.c b/drivers/base/dd.c
+index 52123251965d..868fb663a997 100644
+--- a/drivers/base/dd.c
++++ b/drivers/base/dd.c
+@@ -98,6 +98,18 @@ static void deferred_probe_work_func(struct work_struct *work)
+ 	 */
+ 	mutex_lock(&deferred_probe_mutex);
+ 	while (!list_empty(&deferred_probe_active_list)) {
++		/*
++		 * While probing is blocked for a system sleep transition, a
++		 * probe would only be deferred again, and moving the device to
++		 * the end of dpm_list would take it, its children and its
++		 * consumers off the list the PM core has them on at that
++		 * point, so that they would not be resumed. Leave the devices
++		 * on the active list: device_unblock_probing() triggers this
++		 * work again.
++		 */
++		if (defer_all_probes)
++			break;
++
+ 		private = list_first_entry(&deferred_probe_active_list,
+ 					typeof(*dev->p), deferred_probe);
+ 		dev = private->device;
+
+base-commit: 87b69755cfd30f028f8f8822a7f1ea88036f7d88
+-- 
+2.56.1
+

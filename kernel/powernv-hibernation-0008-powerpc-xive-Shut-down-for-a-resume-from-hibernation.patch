@@ -1,0 +1,605 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 28 Dec 2026 09:43:18 +1100
+Subject: [PATCH] powerpc/xive: Shut down for a resume from hibernation and set
+ up again
+
+A resume from hibernation leaves XIVE set up for the kernel that loaded
+the image, while the kernel of the image goes on using it:
+
+- The controller writes events into the queue pages of the loading
+  kernel. While the image is copied back, and after, that is memory of
+  the image.
+
+- On PowerNV the firmware may be using pages which the loading kernel
+  donated for its tables, and which are now the image's as well.
+
+- On PowerNV the firmware has the interrupt numbers of the loading
+  kernel marked as allocated, less those of the CPUs that were given
+  back to it. The restored kernel holds the numbers that it was given
+  when it booted, and the firmware hands some of them out again to the
+  next caller that asks for one.
+
+- The interrupts are routed for the devices which the loading kernel had
+  drivers for.
+
+kexec has the same problem and solves it by shutting the controller
+down, which takes it back to the state it is in at boot. Do that in the
+loading kernel before the image is copied back: swsusp_arch_resume()
+becomes a C function which tears down the interrupt state of the CPU,
+calls xive_shutdown() and goes on to the copy, which is now called
+swsusp_copy_back().
+
+In the restored kernel, set the controller up again from what that
+kernel has. xive_hibernate_resume() is called from do_after_copyback(),
+on the CPU that resumes and with interrupts off, and
+
+- lets the backend start over. The native backend switches the
+  controller to exploitation mode as at boot, donates again the pages
+  that were donated, allocates the pool VPs again, and takes interrupt
+  numbers from the firmware until those which the kernel holds have come
+  back, returning the others. There is no call to ask for a number by
+  name. It gives up when more than 32 others have come first, which
+  takes that many numbers released below one still held;
+
+- registers the event queue of every CPU that has one, through a new
+  resume_queue operation: the same page as before, emptied, as what is
+  in it was queued before the image was made;
+
+- sets up the thread context and priority of the resuming CPU;
+
+- routes the inter-processor interrupt of every CPU;
+
+- routes every interrupt in use, with its ESB put back to masked or
+  unmasked as the restored kernel has it.
+
+It is called after iommu_restore(): on PowerNV that will tell the host
+bridges which device group each MSI belongs to, which resets the state
+of the interrupt.
+
+If the firmware does not switch to exploitation mode there is no
+interrupt controller and no kernel to go back to, and the restored
+kernel panics. If a number does not come back, the reclaim stops, and
+the firmware does not hold that number, or those after it that had
+not come back, as allocated: it would hand them out again. No more
+numbers are allocated after that, so it is not asked to. The interrupts
+that the kernel has, the IPIs of the CPUs among them, stay in use.
+Whether the firmware routes a number that it does not hold as allocated
+has not been tried: in QEMU, with the reclaim made to fail after three
+numbers, the machine went on, but the numbers left out were IPIs,
+which POWER9 sends by doorbell, and none was raised.
+
+What KVM has set up for a guest on PowerNV is not set up again: its VPs
+and queues are gone after the reset, and its interrupts are no longer
+routed, while KVM still holds the numbers of all of them. Refuse to
+hibernate while a block of VPs other than that of the pool is allocated,
+which only KVM does, from a PM notifier.
+
+That does not catch everything. KVM allocates the block when the first
+vCPU is connected to the interrupt controller of the guest, so a guest
+that has got no further than its interrupt sources passes, and so does a
+guest that connects its first vCPU between the notifier and the freezing
+of tasks. When such a guest is destroyed after the resume, KVM frees a
+block of VPs that the firmware does not have, which skiboot does not
+check for. A guest whose interrupt controller is emulated in user space
+has no state here and is not refused; it has not been tried.
+
+In a pseries guest the loading kernel now resets the controller with
+H_INT_RESET through xive_shutdown(), and the spapr backend provides
+resume_queue. With that a guest that uses XIVE resumes; before, its
+devices got no interrupts after the resume.
+
+With the shutdown and the set-up switched off by a test patch, a resume
+in QEMU ends in a kernel that gets no interrupts from its devices.
+
+Tested with gcov on these files, in QEMU and on a Blackbird.
+swsusp_arch_resume() is the last thing the loading kernel does and gcov
+cannot see it; every resume goes through it. Of the rest every line has
+run in QEMU but the panic, which was seen to happen with a test patch
+that fails the reset.
+
+The reclaim was run with a number freed before the image was made, so
+that the firmware hands out one that is not the kernel's and the reclaim
+goes on to the end; with 40 of those, where it gives up after 32; and
+with a test patch that has the firmware fail. Pages donated before the
+image are donated again. The refusal was run with a block of VPs from a
+test hook in QEMU, and with a KVM guest on the Blackbird. The messages
+for a queue, an IPI and a route that are not restored were made to print
+with a test patch. The spapr part ran in a pseries guest with XIVE.
+---
+ arch/powerpc/include/asm/xive.h          |   3 +
+ arch/powerpc/kernel/swsusp.c             |   2 +-
+ arch/powerpc/kernel/swsusp_64.c          |  27 +++-
+ arch/powerpc/kernel/swsusp_asm64.S       |   4 +-
+ arch/powerpc/sysdev/xive/common.c        |  73 ++++++++++
+ arch/powerpc/sysdev/xive/native.c        | 162 ++++++++++++++++++++++-
+ arch/powerpc/sysdev/xive/spapr.c         |  20 +++
+ arch/powerpc/sysdev/xive/xive-internal.h |   2 +
+ 8 files changed, 288 insertions(+), 5 deletions(-)
+
+diff --git a/arch/powerpc/include/asm/xive.h b/arch/powerpc/include/asm/xive.h
+index 4e3e3358993c..c7d76ba360cc 100644
+--- a/arch/powerpc/include/asm/xive.h
++++ b/arch/powerpc/include/asm/xive.h
+@@ -97,6 +97,7 @@ void xive_smp_setup_cpu(void);
+ void xive_smp_disable_cpu(void);
+ void xive_teardown_cpu(void);
+ void xive_shutdown(void);
++void xive_hibernate_resume(void);
+ void xive_flush_interrupt(void);
+ 
+ /* xmon hook */
+@@ -157,7 +158,9 @@ static inline int xive_smp_probe(void) { return -EINVAL; }
+ static inline int  xive_smp_prepare_cpu(unsigned int cpu) { return -EINVAL; }
+ static inline void xive_smp_setup_cpu(void) { }
+ static inline void xive_smp_disable_cpu(void) { }
++static inline void xive_teardown_cpu(void) { }
+ static inline void xive_shutdown(void) { }
++static inline void xive_hibernate_resume(void) { }
+ static inline void xive_flush_interrupt(void) { }
+ 
+ static inline u32 xive_native_alloc_vp_block(u32 max_vcpus) { return XIVE_INVALID_VP; }
+diff --git a/arch/powerpc/kernel/swsusp.c b/arch/powerpc/kernel/swsusp.c
+index 4c0857474b57..8f749243575e 100644
+--- a/arch/powerpc/kernel/swsusp.c
++++ b/arch/powerpc/kernel/swsusp.c
+@@ -21,7 +21,7 @@
+ #include <asm/switch_to.h>
+ 
+ #ifdef CONFIG_PPC_BOOK3S_64
+-/* PTCR of this kernel if it owns the register, for swsusp_arch_resume() */
++/* PTCR of this kernel if it owns the register, for swsusp_copy_back() */
+ unsigned long swsusp_ptcr;
+ #endif
+ 
+diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
+index 7104d0e4f1c7..35f41dfac680 100644
+--- a/arch/powerpc/kernel/swsusp_64.c
++++ b/arch/powerpc/kernel/swsusp_64.c
+@@ -11,17 +11,40 @@
+ #include <linux/interrupt.h>
+ #include <linux/mmu_context.h>
+ #include <linux/nmi.h>
++#include <linux/suspend.h>
+ #include <asm/mmu.h>
+ #include <asm/tlbflush.h>
+ #include <asm/interrupt.h>
+ #include <asm/time.h>
+ #include <asm/firmware.h>
++#include <asm/xive.h>
+ #include <asm/powernv.h>
+ #include <asm/reg.h>
+ #include <linux/cpumask.h>
+ #include <linux/smp.h>
+ 
+ void do_after_copyback(u64 saved_tb);
++int swsusp_copy_back(void);
++
++/*
++ * Nothing can fail from here on: swsusp_copy_back() ends in the kernel of
++ * the image.
++ */
++int swsusp_arch_resume(void)
++{
++	/*
++	 * The interrupt controller writes to memory of this kernel that the
++	 * image is about to replace, and what was set up in it is of no use
++	 * to the kernel of the image. Shut it down as for a kexec;
++	 * xive_hibernate_resume() sets it up again.
++	 */
++	if (xive_enabled()) {
++		xive_teardown_cpu();
++		xive_shutdown();
++	}
++
++	return swsusp_copy_back();
++}
+ 
+ /* @saved_tb: the timebase when the image was taken */
+ void do_after_copyback(u64 saved_tb)
+@@ -44,7 +67,7 @@ void do_after_copyback(u64 saved_tb)
+ 
+ 		/*
+ 		 * The nest MMU has a PTCR of its own, which the firmware sets;
+-		 * swsusp_arch_resume() has seen to that of the CPU. It listens
++		 * swsusp_copy_back() has seen to that of the CPU. It listens
+ 		 * to tlbie for what it has cached of the loading kernel's
+ 		 * tables.
+ 		 */
+@@ -72,6 +95,8 @@ void do_after_copyback(u64 saved_tb)
+ #endif
+ 	hibernate_resume_timebase(saved_tb);
+ 	iommu_restore();
++	if (xive_enabled())
++		xive_hibernate_resume();
+ 	touch_nmi_watchdog();
+ 	mb();
+ }
+diff --git a/arch/powerpc/kernel/swsusp_asm64.S b/arch/powerpc/kernel/swsusp_asm64.S
+index af74b7b0b6ff..9590310f95b9 100644
+--- a/arch/powerpc/kernel/swsusp_asm64.S
++++ b/arch/powerpc/kernel/swsusp_asm64.S
+@@ -136,8 +136,8 @@ END_FW_FTR_SECTION_IFCLR(FW_FEATURE_LPAR)
+ 
+ 	blr
+ 
+-/* Resume code */
+-_GLOBAL(swsusp_arch_resume)
++/* Resume code, entered from swsusp_arch_resume() */
++_GLOBAL(swsusp_copy_back)
+ 	/* Stop pending alitvec streams and memory accesses */
+ BEGIN_FTR_SECTION
+ 	PPC_DSSALL
+diff --git a/arch/powerpc/sysdev/xive/common.c b/arch/powerpc/sysdev/xive/common.c
+index ed3d3e26c136..d843ec80e329 100644
+--- a/arch/powerpc/sysdev/xive/common.c
++++ b/arch/powerpc/sysdev/xive/common.c
+@@ -1659,6 +1659,79 @@ noinstr void xive_teardown_cpu(void)
+ 	xive_cleanup_cpu_queues(cpu, xc);
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * Called in the restored kernel, on the CPU it resumes on, with interrupts
++ * off. The kernel that loaded the image has shut the interrupt controller
++ * down, as for a kexec, so nothing of this kernel's is known to it. Set it
++ * up again from what this kernel has: its queues, its inter-processor
++ * interrupts and the routes of the interrupts in use.
++ */
++void xive_hibernate_resume(void)
++{
++	struct xive_cpu *xc;
++	unsigned int cpu, irq;
++
++	if (xive_ops->hibernate_resume)
++		xive_ops->hibernate_resume();
++
++	/* Event queues of every CPU that has one */
++	for_each_possible_cpu(cpu) {
++		xc = per_cpu(xive_cpu, cpu);
++		if (!xc || !xc->queue[xive_irq_priority].qpage)
++			continue;
++		if (xive_ops->resume_queue &&
++		    xive_ops->resume_queue(cpu, xc, xive_irq_priority))
++			pr_err("Failed to restore the queue of CPU %d\n", cpu);
++	}
++
++	/* This CPU: thread context and priority */
++	xive_setup_cpu();
++
++#ifdef CONFIG_SMP
++	/* Inter-processor interrupts */
++	for_each_possible_cpu(cpu) {
++		xc = per_cpu(xive_cpu, cpu);
++		if (!xc || xc->hw_ipi == XIVE_BAD_IRQ)
++			continue;
++		if (xive_ops->configure_irq(xc->hw_ipi,
++					    get_hard_smp_processor_id(cpu),
++					    xive_irq_priority,
++					    xive_ipi_cpu_to_irq(cpu)))
++			pr_err("Failed to restore the IPI of CPU %d\n", cpu);
++		xc->ipi_data.saved_p = false;
++		xc->ipi_data.stale_p = false;
++		xive_esb_read(&xc->ipi_data, XIVE_ESB_SET_PQ_00);
++	}
++#endif
++
++	/* Device interrupts */
++	for_each_active_irq(irq) {
++		struct irq_data *d;
++
++		for (d = irq_get_irq_data(irq); d; d = d->parent_data) {
++			struct xive_irq_data *xd;
++
++			if (d->chip != &xive_irq_chip)
++				continue;
++			xd = irq_data_get_irq_chip_data(d);
++			if (!xd)
++				break;
++			if (xd->target != XIVE_INVALID_TARGET &&
++			    xive_ops->configure_irq(irqd_to_hwirq(d),
++					get_hard_smp_processor_id(xd->target),
++					xive_irq_priority, d->irq))
++				pr_err("Failed to restore the route of irq %d\n", irq);
++			xd->saved_p = false;
++			xd->stale_p = false;
++			xive_esb_read(xd, irqd_irq_masked(d) ?
++				      XIVE_ESB_SET_PQ_01 : XIVE_ESB_SET_PQ_00);
++			break;
++		}
++	}
++}
++#endif /* CONFIG_HIBERNATION */
++
+ void xive_shutdown(void)
+ {
+ 	xive_ops->shutdown();
+diff --git a/arch/powerpc/sysdev/xive/native.c b/arch/powerpc/sysdev/xive/native.c
+index 84cef8e5b4e2..a2e6732ab4e6 100644
+--- a/arch/powerpc/sysdev/xive/native.c
++++ b/arch/powerpc/sysdev/xive/native.c
+@@ -21,8 +21,10 @@
+ #include <linux/mm.h>
+ #include <linux/kmemleak.h>
+ #include <linux/pfn.h>
++#include <linux/suspend.h>
+ #include <linux/xarray.h>
+ 
++#include <asm/firmware.h>
+ #include <asm/machdep.h>
+ #include <asm/io.h>
+ #include <asm/smp.h>
+@@ -70,6 +72,13 @@ static DEFINE_XARRAY(xive_native_donated);
+ /* The blocks of VPs that are allocated, that of the pool VPs among them */
+ static atomic_t xive_native_vp_blocks;
+ 
++/*
++ * Set when the firmware did not give back, after a resume from hibernation,
++ * a number that this kernel holds: what it hands out from then on may be
++ * in use.
++ */
++static bool xive_native_irqs_lost;
++
+ static int xive_native_track_irq(u32 irq)
+ {
+ 	__be64 flags, eoi_page, trig_page;
+@@ -104,6 +113,7 @@ static inline int xive_native_track_irq(u32 irq) { return 0; }
+ static inline void xive_native_untrack_irq(u32 irq) { }
+ static inline int xive_native_track_donated(void *page, u32 chip) { return 0; }
+ static inline void xive_native_count_vp_block(int n) { }
++#define xive_native_irqs_lost false
+ #endif
+ 
+ int xive_native_populate_irq_data(u32 hw_irq, struct xive_irq_data *data)
+@@ -289,6 +299,11 @@ static int xive_native_setup_queue(unsigned int cpu, struct xive_cpu *xc, u8 pri
+ 					   q, prio, qpage, xive_queue_shift, false);
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++static int xive_native_resume_queue(unsigned int cpu, struct xive_cpu *xc, u8 prio);
++static void xive_native_hibernate_resume(void);
++#endif
++
+ static void xive_native_cleanup_queue(unsigned int cpu, struct xive_cpu *xc, u8 prio)
+ {
+ 	struct xive_q *q = &xc->queue[prio];
+@@ -325,6 +340,9 @@ static int xive_native_get_ipi(unsigned int cpu, struct xive_cpu *xc)
+ {
+ 	s64 irq;
+ 
++	if (xive_native_irqs_lost)
++		return -ENXIO;
++
+ 	/* Allocate an IPI and populate info about it */
+ 	for (;;) {
+ 		irq = opal_xive_allocate_irq(xc->chip_id);
+@@ -351,6 +369,9 @@ u32 xive_native_alloc_irq_on_chip(u32 chip_id)
+ {
+ 	s64 rc;
+ 
++	if (xive_native_irqs_lost)
++		return 0;
++
+ 	for (;;) {
+ 		rc = opal_xive_allocate_irq(chip_id);
+ 		if (rc != OPAL_BUSY)
+@@ -556,6 +577,10 @@ static const struct xive_ops xive_native_ops = {
+ 	.get_irq_config		= xive_native_get_irq_config,
+ 	.setup_queue		= xive_native_setup_queue,
+ 	.cleanup_queue		= xive_native_cleanup_queue,
++#ifdef CONFIG_HIBERNATION
++	.hibernate_resume	= xive_native_hibernate_resume,
++	.resume_queue		= xive_native_resume_queue,
++#endif
+ 	.match			= xive_native_match,
+ 	.shutdown		= xive_native_shutdown,
+ 	.update_pending		= xive_native_update_pending,
+@@ -613,7 +638,7 @@ static bool __init xive_parse_provisioning(struct device_node *np)
+ 	return true;
+ }
+ 
+-static void __init xive_native_setup_pools(void)
++static void xive_native_setup_pools(void)
+ {
+ 	/* Allocate a pool big enough */
+ 	pr_debug("Allocating VP block for pool size %u\n", nr_cpu_ids);
+@@ -727,6 +752,13 @@ static bool xive_native_provision_pages(void)
+ 	u32 i;
+ 	void *p;
+ 
++	/*
++	 * The resume from hibernation, which cannot allocate, has donated
++	 * again what there was.
++	 */
++	if (irqs_disabled())
++		return false;
++
+ 	for (i = 0; i < xive_provision_chip_count; i++) {
+ 		u32 chip = xive_provision_chips[i];
+ 
+@@ -961,3 +993,131 @@ int xive_native_get_vp_state(u32 vp_id, u64 *out_state)
+ EXPORT_SYMBOL_GPL(xive_native_get_vp_state);
+ 
+ machine_arch_initcall(powernv, xive_core_debug_init);
++
++#ifdef CONFIG_HIBERNATION
++/*
++ * After a resume from hibernation the firmware knows nothing of the queue
++ * this kernel was using. Register the same page with it again, emptied.
++ */
++static int xive_native_resume_queue(unsigned int cpu, struct xive_cpu *xc, u8 prio)
++{
++	struct xive_q *q = &xc->queue[prio];
++	__be32 *qpage = q->qpage;
++
++	memset(qpage, 0, 1 << xive_queue_shift);
++	return xive_native_configure_queue(get_hard_smp_processor_id(cpu),
++					   q, prio, qpage, xive_queue_shift, false);
++}
++
++/*
++ * There is no call to ask the firmware for an interrupt number by name, and
++ * after a reset it has forgotten which ones it gave out. Take numbers from
++ * it until all of those this kernel holds have come back, and return the
++ * others.
++ */
++static void xive_native_reclaim_irqs(void)
++{
++	unsigned int nr_spare = 0;
++	unsigned long irq, got;
++	u32 spare[32];
++	void *entry;
++	s64 rc;
++
++	xa_for_each(&xive_native_irqs, irq, entry) {
++		while (!xa_get_mark(&xive_native_irqs, irq, XA_MARK_0)) {
++			do {
++				rc = opal_xive_allocate_irq(xa_to_value(entry));
++				if (rc == OPAL_BUSY)
++					xive_native_busy_delay();
++			} while (rc == OPAL_BUSY);
++			if (rc < 0)
++				goto fail;
++			got = rc;
++			if (xa_load(&xive_native_irqs, got)) {
++				xa_set_mark(&xive_native_irqs, got, XA_MARK_0);
++				continue;
++			}
++			if (nr_spare == ARRAY_SIZE(spare)) {
++				opal_xive_free_irq(got);
++				goto fail;
++			}
++			spare[nr_spare++] = got;
++		}
++	}
++	goto out;
++fail:
++	pr_err("Failed to get interrupt 0x%lx back from the firmware; no more interrupt numbers are allocated\n",
++	       irq);
++	xive_native_irqs_lost = true;
++out:
++	while (nr_spare)
++		opal_xive_free_irq(spare[--nr_spare]);
++	xa_for_each_marked(&xive_native_irqs, irq, entry, XA_MARK_0)
++		xa_clear_mark(&xive_native_irqs, irq, XA_MARK_0);
++}
++
++/*
++ * Called in the restored kernel with interrupts off and one CPU running.
++ * The kernel that loaded the image left the interrupt controller in the
++ * mode that emulates the old one, as for a kexec. Take it over as at boot,
++ * and give the firmware again what this kernel gave it then.
++ */
++static void xive_native_hibernate_resume(void)
++{
++	unsigned long pfn;
++	void *entry;
++	s64 rc;
++
++	/*
++	 * Without this there is no interrupt controller, and no way back to
++	 * the kernel that loaded the image either.
++	 */
++	rc = opal_xive_reset(OPAL_XIVE_MODE_EXPL);
++	if (rc)
++		panic("XIVE: switch to exploitation mode failed after a resume from hibernation: %lld\n",
++		      rc);
++
++	xa_for_each(&xive_native_donated, pfn, entry)
++		opal_xive_donate_page(xa_to_value(entry), PFN_PHYS(pfn));
++
++	/* The reset has freed every block of VPs */
++	atomic_set(&xive_native_vp_blocks, 0);
++	if (xive_pool_vps != XIVE_INVALID_VP)
++		xive_native_setup_pools();
++
++	xive_native_reclaim_irqs();
++}
++
++/*
++ * Only the interrupt controller state of the host is set up again after a
++ * resume. KVM is the one user of VPs other than those of the pool, and what
++ * it has allocated for a guest would be gone, with KVM still holding the
++ * numbers. Do not let the image be made while there is a guest.
++ */
++static int xive_native_pm_notify(struct notifier_block *nb,
++				 unsigned long action, void *data)
++{
++	int pool = xive_pool_vps != XIVE_INVALID_VP;
++
++	if (action != PM_HIBERNATION_PREPARE)
++		return NOTIFY_DONE;
++
++	if (atomic_read(&xive_native_vp_blocks) > pool) {
++		pr_warn("Not hibernating: a KVM guest has state in the interrupt controller\n");
++		return NOTIFY_BAD;
++	}
++	return NOTIFY_OK;
++}
++
++static struct notifier_block xive_native_pm_nb = {
++	.notifier_call = xive_native_pm_notify,
++};
++
++static int __init xive_native_pm_init(void)
++{
++	if (xive_enabled() && firmware_has_feature(FW_FEATURE_OPAL))
++		register_pm_notifier(&xive_native_pm_nb);
++	return 0;
++}
++device_initcall(xive_native_pm_init);
++#endif /* CONFIG_HIBERNATION */
+diff --git a/arch/powerpc/sysdev/xive/spapr.c b/arch/powerpc/sysdev/xive/spapr.c
+index fdf52c78ac02..b42a965ce50d 100644
+--- a/arch/powerpc/sysdev/xive/spapr.c
++++ b/arch/powerpc/sysdev/xive/spapr.c
+@@ -542,6 +542,23 @@ static int xive_spapr_setup_queue(unsigned int cpu, struct xive_cpu *xc,
+ 					  q, prio, qpage, xive_queue_shift);
+ }
+ 
++#ifdef CONFIG_HIBERNATION
++/*
++ * After a resume from hibernation the hypervisor knows nothing of the queue
++ * this kernel was using. Register the same page with it again, emptied.
++ */
++static int xive_spapr_resume_queue(unsigned int cpu, struct xive_cpu *xc,
++				   u8 prio)
++{
++	struct xive_q *q = &xc->queue[prio];
++	__be32 *qpage = q->qpage;
++
++	memset(qpage, 0, 1 << xive_queue_shift);
++	return xive_spapr_configure_queue(get_hard_smp_processor_id(cpu),
++					  q, prio, qpage, xive_queue_shift);
++}
++#endif
++
+ static void xive_spapr_cleanup_queue(unsigned int cpu, struct xive_cpu *xc,
+ 				  u8 prio)
+ {
+@@ -681,6 +698,9 @@ static const struct xive_ops xive_spapr_ops = {
+ 	.setup_queue		= xive_spapr_setup_queue,
+ 	.cleanup_queue		= xive_spapr_cleanup_queue,
+ 	.match			= xive_spapr_match,
++#ifdef CONFIG_HIBERNATION
++	.resume_queue		= xive_spapr_resume_queue,
++#endif
+ 	.shutdown		= xive_spapr_shutdown,
+ 	.update_pending		= xive_spapr_update_pending,
+ 	.setup_cpu		= xive_spapr_setup_cpu,
+diff --git a/arch/powerpc/sysdev/xive/xive-internal.h b/arch/powerpc/sysdev/xive/xive-internal.h
+index fe6d95d54af9..ca2372cb0df6 100644
+--- a/arch/powerpc/sysdev/xive/xive-internal.h
++++ b/arch/powerpc/sysdev/xive/xive-internal.h
+@@ -44,6 +44,8 @@ struct xive_ops {
+ 				  u32 *sw_irq);
+ 	int	(*setup_queue)(unsigned int cpu, struct xive_cpu *xc, u8 prio);
+ 	void	(*cleanup_queue)(unsigned int cpu, struct xive_cpu *xc, u8 prio);
++	void	(*hibernate_resume)(void);
++	int	(*resume_queue)(unsigned int cpu, struct xive_cpu *xc, u8 prio);
+ 	void	(*prepare_cpu)(unsigned int cpu, struct xive_cpu *xc);
+ 	void	(*setup_cpu)(unsigned int cpu, struct xive_cpu *xc);
+ 	void	(*teardown_cpu)(unsigned int cpu, struct xive_cpu *xc);
+-- 
+2.98.0
+

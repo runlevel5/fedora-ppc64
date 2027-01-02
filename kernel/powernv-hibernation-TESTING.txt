@@ -1,0 +1,409 @@
+PowerNV hibernation RFC: what was run, and what was not
+=======================================================
+
+This is the test record for "[RFC PATCH 00/14] powerpc/powernv:
+Hibernation on POWER9 with radix and XIVE". Patch numbers are those of
+that posting; "the series above" is "[PATCH 0/6] powerpc/swsusp: Resume
+from hibernation in a radix pseries guest",
+20261222230445.35663-1-8@tle.id.au.
+
+How much of it has run: the files that the series touches were built
+with gcov, and most of the runs in QEMU below, and some of those on the
+machine, were made with it. In QEMU that was 37 runs, 34 of which left
+data, some of them with test patches that make firmware calls and
+allocations fail or that give a resume up. Of the 421 lines of code that
+the series adds to C files, 339 ran in QEMU. The lines for VAS and for
+the stop states, which QEMU cannot run, ran on the machine, all but one.
+Each patch says at its end what was run and names what was not: a dozen
+lines, most of them checks that I do not know how to make fail.
+These counts are for patches 1-12. Patch 13 cannot run in QEMU, which
+has no IMC; its lines ran on the machine, all but those that its
+message names. Patch 14 is one call, and was run in QEMU without gcov
+and on the machine.
+
+Two things gcov cannot see, because the kernel that did them is gone
+when the data is read: what the loading kernel does last, and what the
+kernel that made the image does after the snapshot. Of the first, the
+return of the CPUs was reached by giving a resume up just before the
+copy; swsusp_arch_resume() itself is not measured. The second was
+reached with pm_test. The assembly is not measured at all.
+
+Most patches also say what was seen without them, from test kernels that
+switch one part off at a time.
+
+The test patches are not part of the series; I can post them if they are
+of use.
+
+Testing in QEMU with TCG:
+
+- powernv9 with skiboot starting the kernel, an NVMe disk for the image,
+  an e1000e and a USB disk, each on a host bridge of its own: 2, 8 and 32
+  CPUs (8 cores of 4 threads); "test_resume" in place; the loading kernel
+  with a CPU offline; the image made with a CPU offline, which is then
+  brought online; KFENCE on. After each resume the three devices work
+  and a CPU is taken offline and brought back.
+
+- The same as powernv10 with POWER10, as powernv8 with POWER8, hash and
+  XICS, where my set-up only has the NVMe disk, and with two chips; in
+  "reboot" mode; with a loading kernel booted with maxcpus=4, and one
+  booted with nosmt; 20 times "test_resume" in one boot.
+
+- powernv9 with hash, and with xive=off, in both boots: both resume,
+  with the devices working.
+
+- A resume where the early allocations of the loading kernel are moved
+  with a test patch, so that its partition table is not where that of
+  the image is. Where the PACA of the boot CPU is differs between some
+  boots there anyway.
+
+- With one part switched off at a time by test patches: without patch 1
+  a resume goes through and CPU hotplug warns afterwards; without patch
+  2 or patch 6 the secondary CPUs do not come up again; without the PTCR
+  of patch 3 a resume hangs when the partition table was moved, and
+  without its PACA registers whenever the PACA of the boot CPU is
+  elsewhere, which was so in five of ten runs; without patch 8 the
+  devices get no interrupts; without patch 9 a resume with
+  iommu=nobypass does not finish. The flush of patch 3 and patch 4 make
+  no difference in QEMU. Patches 10 and 11 cannot be run there.
+
+- An interrupt number allocated after the resume, with a test patch, is
+  not one that is in use. Without patch 8 the firmware hands out numbers
+  that were allocated before the image was made.
+
+- A loading kernel that does not match the image (patch 12): booted with
+  hash for a radix image; with XIVE for an image made with xive=off, and
+  the other way round; a second build of the same source; and in a
+  pseries guest, hash for radix and XICS for XIVE. All are refused and
+  the kernel boots. Before patch 12 the first hung, and an image made
+  with xive=off resumed into a kernel without interrupts.
+
+- pseries guest, radix, with XIVE and with XICS. A hash guest does not
+  always resume: with this series 17 of 29 runs did, and with the series
+  above alone, with XICS, 26 of 32 in this set of runs; the set named
+  below counts another 32 such runs, of which 25 did. The others take
+  machine checks on a register of the e1000e, always at the same
+  address. The hash table is the hypervisor's and still has the entries
+  of the loading kernel, which nothing removes on a resume, and the two
+  boots do not always map the same device at the same address: in the
+  three failing runs where I looked, the loading boot had the NVMe disk
+  mapped where the image has the e1000e. That is not dealt with here,
+  but in a set of its own, "powerpc/64s/hash: Resume from hibernation
+  in a hash guest", not posted yet as this is written, which goes
+  on the series above and with which a hash guest with 1 TB
+  segments resumed in all runs.
+
+- A resume that is made to fail, with a test patch, after the CPUs have
+  been given back: the loading kernel starts them again and goes on. A
+  CPU kept from going back, the same way: the resume fails with -EBUSY
+  and the loading kernel has all its CPUs again.
+
+- The firmware made to report that it is busy, with a test patch, for
+  every fourth of the XIVE calls that are retried: boot, hibernation and
+  resume go as without.
+
+- The reclaim of interrupt numbers in patch 8: with a number freed
+  before the image was made, which the firmware then hands out in
+  between; with 40 of those, where it gives up; and made to fail by a
+  test patch. When it gives up or fails, no number is allocated after
+  that and the machine goes on. That shows little: the numbers left out
+  were IPIs, which go by doorbell here and were never raised, or the
+  test's own, and the interrupts of PCI devices do not come from this
+  allocator.
+
+- The reset of XIVE made to fail in the restored kernel, with a test
+  patch: the kernel panics, as it is meant to.
+
+- A swap device that the image does not fit: the kernel that was
+  hibernating goes on, with its devices.
+
+Testing on one machine, a Raptor Blackbird: one POWER9 chip (DD2.3) of
+8 cores and 32 threads, 160 GB, skiboot 2ee3079, the kernel started by
+kexec from Petitboot 1.15. The kernel there is v7.4 with Fedora's
+patches, the series above, the driver core fix
+20261223082558.39991-1-8@tle.id.au, patches 1-12 of this series, a test
+patch that builds the files of the series with gcov, and five patches
+for powerpc/io and drm/ast that have nothing to do with it, not
+powerpc/next. The image goes to a swap partition on an NVMe disk behind
+a PCIe card. What follows down to the kexec was run with patches 1-12
+as they are here, on 29 December and 1 January, once unless it says
+otherwise. The runs for patches 13 and 14 come after it.
+
+- pm_test at each of its five levels, and at "core" with 8 threads
+  online. The first attempt at "devices" lost the root disk in the
+  freeze of the devices, to the host bridge described further down,
+  and the levels were run after a restart.
+
+- "test_resume" in place with 1, 2, 4, 8 and 32 threads online, the
+  others brought online afterwards: 15 resumes in place in all, with
+  those of the bullets further down.
+
+- After those resumes: a core, and then all threads but one, taken
+  offline and brought back three times; stop4 and stop5, which lose the
+  registers, in use by cpuidle.
+
+- Hibernation with the machine powered off and started again through
+  Petitboot, three times, /boot unmounted each time (see below). The
+  kernel that comes back has the boot ID and a marker in memory that it
+  had before, and 32 threads.
+
+- One more hibernation hung before the machine was off, on 29 December,
+  in the freeze of the devices. A keyboard and a mouse behind a USB hub
+  were being enumerated at the time, and the last on the console is
+  that their ports are "not suspended yet". The runs through a power
+  off wait for USB to be quiet first since then.
+
+- The devices of the board, looked at before and after one resume in
+  place and two through a power off, with the same result each time:
+  both cabled ports of the BCM5719 answer pings, the USB devices are
+  the same (after the resume in place four more were there than
+  before), the NVMe disk reads, the ASPEED display has its connector
+  and modes, the BMC answers over IPMI, the RTC and the system clock
+  agree, the sensors of the firmware and of the disk read, cpufreq and
+  the idle states are there. The display showed a picture after each
+  of the three. After the resume in place one port came back at
+  1000 Mb/s that had been at 100 Mb/s before.
+
+- KVM: hibernation is refused while a guest runs, twice, with "xive: Not
+  hibernating: a KVM guest has state in the interrupt controller" and
+  the guest going on; and a guest started after a resume boots to its
+  login prompt.
+
+- Patch 11: after three resumes in place and the first through a power
+  off, the registers of the 36 windows that debugfs shows, which are
+  all but the fault window, are what they were at boot. After the
+  resumes in place, files that NX gzip compresses are what gzip
+  unpacks, one at a time and 16 at once, and 17 requests on pages that
+  were not there fault and are retried, which goes through the fault
+  window. After the power off, NX gzip and one request that faults
+  were run and worked.
+
+- One resume in place with 1 GB of a process in zswap, compressed with
+  842 before the image was made, which reads back as written after it;
+  one with four loops of NX gzip requests and two of requests that
+  fault running into the freeze and on after the resume, 5950 files
+  compressed and checked, of which none failed.
+
+- Three resumes in place with more in the image: 5, 11 and 21 GB, of
+  which 3, 9 and 18 GB are pages of a process with random contents.
+  All of them read back as written. The largest took 184 seconds.
+
+- An image that the swap partition was too small for: the write fails
+  with -ENOSPC and the machine goes on, and 3.7 GB of a process that
+  was in swap reads back as written. After this run one register of
+  one VAS window, LRFIFO_PUSH, was not what it was at boot; I have not
+  looked at why.
+
+- Patch 12: an image made with XIVE, offered to a boot with xive=off.
+  It is refused with "hibernation: the image was made by a kernel that
+  was started differently" and the two lines that say how, and the boot
+  goes on. "test_resume" in place in that boot with xive=off resumes
+  with 32 threads; NX is not there without XIVE.
+
+- kexec to the same kernel after a resume through a power off: it boots
+  with 32 threads and its devices.
+
+Then, on 1 and 2 January, with test kernels that had patch 13 in the
+version of the day on top, and the later ones patch 14 and the two
+KFENCE patches named at the end as well: seven more resumes in place
+and seven more through a power off, all of which went through, and
+those that did not which are listed below them. One of the seven
+through a power off was restarted by mistake 20 seconds after it was
+back, before its checks had run. That makes 22 resumes in place and 10
+through a power off for patches 1-12.
+
+- Patch 13: what its message gives. In short, the PDBAR registers of
+  the 8 cores, read with getscom: without the patch 7 of the 8 had
+  another address after a resume through a power off than before, and
+  with a first version that left the nest counters alone a nest event
+  read nothing afterwards; with it none has, a core_imc and a nest
+  event that were open go on counting, and events started afterwards
+  count on all 8 cores. Also with one core offline across
+  the power off, and in place with the trace mode in use. The last
+  version of the patch was run once in place and once through a power
+  off, on 2 January.
+
+- Patch 14: no report from the hard lockup watchdog in any of those
+  runs. Without it there was none on this machine either, where making
+  the image takes about a second; QEMU is where the report is seen.
+
+- KFENCE switched on at boot: one resume in place without the two
+  KFENCE patches gave 488 reports while the image was made, counted on
+  the serial console; with them, four resumes in place and three through a
+  power off gave none.
+
+- A GNOME session on the ASPEED display, logged in, with windows open
+  and text typed into an editor and not saved: twice in place and twice
+  through a power off. The session was as it had been each time, and
+  took input. After the first of the two through a power off the
+  monitor showed no picture until the connector was probed again by
+  hand; after the second it showed one by itself. The monitor's own USB
+  hub was dropping off the bus and coming back every 30 seconds during
+  the first and not during the second, and I put it down to the monitor
+  and have not shown that.
+
+What did not go through, in those two days:
+
+- A resume in place hung in the freeze of the devices, on 2 January,
+  with "usb usb3-port1: device 3-1 not suspended yet" near the last of
+  it: the monitor's hub had come back onto the bus three seconds
+  before. This is what the hang of 29 December above looked like,
+  and the runs in place wait for USB to be quiet as well since. It is
+  not PowerNV's, as far as I can tell, and I have not looked for the
+  cause.
+
+- A hibernation where the image was made and not written, on 2 January:
+  as the NVMe driver set its interrupts up again after the snapshot, the
+  firmware fenced the host bridge the disk is behind, EEH could not
+  recover it, and the disk was gone. See below for that bridge. The run
+  after it, the same, went through.
+
+- One hibernation was refused because a kernel thread, kcompactd0, did
+  not freeze in time. It was the only time, on a boot that had amdgpu
+  loaded, and the machine went on.
+
+- One hibernation on 1 January, with amdgpu loaded and 43 GB to write,
+  did not fit the swap partition and failed with -ENOSPC, as the one
+  above.
+
+Not run again with this version: a resume through a power off where the
+loading kernel is not laid out as the image is, made by a test patch
+that takes memory early in one of the two boots. That was run on
+27 December with patches 1-11 as they were then, before the change in
+patch 6 for CPUs that were parked at boot, and resumed with the windows,
+NX, the deep stop states and CPU hotplug working.
+
+The machine also has a Radeon card, and the runs that are counted above
+were made with amdgpu not loaded, except one resume in place on
+1 January, which is among the 22. In that one the resume itself went
+through, amdgpu failed to restore the card with -ETIME, and EEH could
+not recover its host bridge. On 2 January, with the two patches of
+20261225110847.37243-1-8@tle.id.au for the driver on top, a resume in
+place did not get that far: the image was made and written, and the
+freeze of the devices before the copy failed in amdgpu with -EINVAL,
+because, as I read the driver, it no longer wakes the card after the
+snapshot and then finds it asleep. The kernel went on, with the card
+unusable and hard lockups reported in the driver when the machine was
+shut down. That is the "test_resume" path only; a hibernation through a
+power off has not been tried with the driver loaded. None of this is in
+the series.
+
+Petitboot's kernel needs "powerpc/kexec: Have current be init_task while
+the segments are copied", 20261230003002.61960-1-8@tle.id.au, which has
+nothing to do with hibernation: without it about one boot in eight of
+any kernel from Petitboot ends in a checkstop on this machine, and two
+of the boots on 29 December did.
+
+What these runs do not show: in "test_resume" the kernel that loads the
+image is the one that made it, and in the resumes through a power off
+it is another boot of the same kernel on the same machine, which puts
+its PACAs, tables, queues and FIFOs where the first boot had them as far
+as I know. So they show that what the series does is consistent, and
+not that each part of it is needed; for patches 3 and 8 the QEMU run
+with the shifted allocations shows that, and for patch 13 the registers
+above do.
+
+One thing that this turned up is not the kernel's: nothing may write to
+a filesystem that the image has mounted, and Petitboot does. It writes
+the GRUB environment block to /boot on every boot, as grub.cfg asks,
+through the filesystem. With /boot mounted in the image, ext4 found its
+bitmaps corrupt after the resume. With /boot unmounted before
+hibernating, the partition still changes while the machine is off, and
+nothing is wrong afterwards. User space has to see to this on these
+machines.
+
+The host bridge that the NVMe disk is behind is fenced by the firmware
+now and then on this machine. On 27 December, with earlier versions, it
+happened in the freeze of the devices in two of about forty runs, which
+takes the root disk away, and four times with nothing hibernating, where
+EEH recovered. On 29 December it happened four times: once under
+Fedora's kernel; once in the freeze of the devices, in the first attempt
+at pm_test named above, where EEH did not recover; and twice with
+nothing hibernating, where it did: once as a CPU was brought back
+online, which writes the MSI of the devices again, and once while 3.7 GB
+were being pushed to swap on that disk. On 1 and 2 January it happened
+fifteen times. Twelve were with nothing hibernating and EEH recovered,
+two of them in the first seconds of a boot, one of those under Fedora's
+own 7.3.9 kernel. One was in Petitboot's kernel as it probed the disk.
+One came 25 seconds after an image had been written, as the machine was
+about to power off: EEH recovered, and the resume went through. And one
+is the one named above, after a snapshot, which EEH did not recover.
+Once in those days Petitboot's kernel did not find the disk at all
+after a power on, and did after the next. The journal has the freezes
+under Fedora's kernels, without these patches. I have not found the
+cause; the card is an add-in card, not part of the board.
+
+Not tested:
+
+- A CPU that does not arrive in the firmware in time, other than one
+  held back by a test patch in QEMU.
+- A guest of libvirt, with its devices; the guest that was tried was
+  started by hand. A guest kept across a hibernation cannot be: it is
+  refused.
+- "reboot" mode on the machine. Hibernation started by systemd or from
+  the desktop; all of the above was started by writing to /sys/power.
+- For patch 13: what its message lists, and a core that has been
+  through a deep stop state between the resume and the start of an
+  event; the cores were idle with stop4 and stop5 enabled, and I did
+  not check that they had used them.
+- Whether a request to NX was under way, or a fault not yet handled,
+  at the moment an image was made: the loops above make that likely and
+  do not show it. A request between the resume and the callback of
+  patch 11.
+- Whether the nest MMU needs what patch 3 does for it. The machine has
+  one, and NX gzip from user space, which goes through it, works after
+  a resume through a power off. In one, a boot like the one that
+  loaded the image had its partition table 1 MB lower.
+- More than one chip on a machine; two chips resume in QEMU. The
+  snapshot device of user space.
+- Anything in QEMU for patch 11, and for the stop states of patch 10:
+  QEMU has neither.
+
+What is assumed:
+
+- Patch 12 checks that the loading kernel is the kernel of the image,
+  with the same CPU, the same CPU, MMU and firmware features and the
+  same use of XIVE. Not checked: that the firmware is the same and keeps
+  the same memory for itself ("reserved-ranges"), that the PEs of the
+  host bridges are the same, the layout of memory beyond its size, and
+  the devices.
+
+- The FIFOs of NX, the numbers of the VAS windows and the interrupt of
+  the fault window are the same in both boots, and the loading kernel
+  makes no NX request.
+
+- The image is made and loaded on the same CPU, which is the case as long
+  as CPU 0 is online when the image is made.
+
+What is not covered:
+
+- POWER8 (XICS, PHB3), POWER10 and more than one chip have run in QEMU
+  only, where they resume, and so has hash on POWER9. xive=off has one
+  resume in place on the machine besides. An ultravisor has not been
+  run at all.
+
+- KVM: hibernation is refused while a guest has VPs allocated (patch 8).
+  The message of that patch says what gets past the check, and that
+  skiboot then frees a block of VPs it does not have. A guest with its
+  interrupt controller emulated in user space is not refused and has not
+  been tried.
+
+- NX requests that are under way when the image is made, and the other
+  cases listed in patch 11.
+
+- Other things that a kernel registers with the firmware once at boot. I
+  have not gone through them all: the dump region of the log buffer,
+  MPIPL, the OCC, requests to the firmware that are under way when the
+  image is made.
+
+- opal-prd, whose data in the firmware's memory is not in the image
+  while the daemon's own memory is.
+
+- PEs made after boot: hotplug, SR-IOV.
+
+- The reclaim of interrupt numbers in patch 8 gives up after 32 numbers
+  that are not the kernel's, and no interrupt number is allocated after
+  that. If the firmware does not reset XIVE for the restored kernel,
+  that kernel panics.
+
+- If the firmware refuses a value in patch 10, the stop states stay in
+  use with what the loading kernel registered.

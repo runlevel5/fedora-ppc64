@@ -1,20 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
-Date: Tue, 22 Dec 2026 01:15:01 +1100
-Subject: [PATCH 1/2] powerpc/io: Use machine word accesses in the I/O block
+Date: Wed, 23 Dec 2026 09:05:34 +1100
+Subject: [PATCH] powerpc/io: Use machine word accesses in the I/O block
  operations
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
 _memcpy_fromio(), _memcpy_toio() and _memset_io() access the device four
-bytes at a time, also on 64-bit, and fall back to single bytes for the
-whole block when the device pointer and the memory pointer are not both
-aligned to four bytes.
+bytes at a time, also on 64-bit. The two copy functions fall back to
+single bytes for the whole block when the device pointer and the memory
+pointer are not both aligned to four bytes.
 
-Access the device one machine word at a time, as lib/iomem_copy.c does,
+Access the device one machine word at a time where the block allows it,
 and only require the device side to be aligned; the memory side goes
-through get_unaligned()/put_unaligned(). Nothing changes on 32-bit apart
-from the alignment handling.
+through get_unaligned()/put_unaligned(). On 64-bit, a block that starts
+or ends half way through a word gets a four byte access there, so that
+no part of a block is accessed in smaller pieces than before.
+
+A copy to or from an unaligned buffer, which used single byte accesses
+on the device, now uses the same accesses as an aligned one. That is the
+only change on 32-bit.
+
+The order of the accesses is unchanged: ascending addresses, an eieio
+after each read in _memcpy_fromio(), and the mb() at each end of the
+block. On 64-bit a pair of 4-byte accesses becomes one 8-byte access.
 
 The cost of these functions is the number of device accesses, so this
 halves it on 64-bit. amdgpu saves 32 MiB of VRAM with memcpy_fromio()
@@ -29,27 +39,33 @@ takes
 and the display comes up that much earlier.
 
 On 64-bit, callers that use these functions on a block of registers
-rather than on memory now see 8-byte accesses. That is what such callers
-already get on the architectures that use lib/iomem_copy.c. The ones I
-found are fsl_lbc (save and restore of the local bus registers), fman
-and the ocxl global MMIO sysfs file; I could not test those.
+rather than on memory therefore see 8-byte accesses. I found two, and
+could test neither:
 
-Moving powerpc to lib/iomem_copy.c instead would be a larger change:
-these functions are called through the EEH wrappers and order the block
-against the surrounding accesses with an mb() at each end. This keeps
-that structure and changes the access width only.
+ - fman clears a register area with memset_io(). It gets 8-byte
+   accesses already on arm64, through lib/iomem_copy.c.
+
+ - The ocxl global MMIO sysfs file reads an AFU's registers with
+   memcpy_fromio(). ocxl is powerpc only, so this is new for it. The
+   driver has 64-bit accessors for the same area
+   (ocxl_global_mmio_read64()).
+
+fsl_lbc's suspend code and lite5200_pm save and restore registers this
+way too, but are only built for 32-bit.
+
+lib/iomem_copy.c is not used here because it has no barriers: it would
+drop both the mb() around the block and the eieio between reads.
 
 While here, _memset_io() now builds its fill pattern from the low byte
 of the value, like the byte stores at the unaligned ends already do. The
 pattern was wrong for a value above 0xff.
-
 Signed-off-by: Trung Lê <8@tle.id.au>
 ---
- arch/powerpc/kernel/io.c | 50 ++++++++++++++++++++++++----------------
- 1 file changed, 30 insertions(+), 20 deletions(-)
+ arch/powerpc/kernel/io.c | 78 ++++++++++++++++++++++++++++++++--------
+ 1 file changed, 63 insertions(+), 15 deletions(-)
 
 diff --git a/arch/powerpc/kernel/io.c b/arch/powerpc/kernel/io.c
-index bcc201c01514..03b194e6421f 100644
+index bcc201c01514..fa2f6badc768 100644
 --- a/arch/powerpc/kernel/io.c
 +++ b/arch/powerpc/kernel/io.c
 @@ -16,6 +16,7 @@
@@ -60,14 +76,16 @@ index bcc201c01514..03b194e6421f 100644
  
  #include <asm/io.h>
  #include <asm/firmware.h>
-@@ -125,24 +126,31 @@ EXPORT_SYMBOL(_outsl);
+@@ -125,26 +126,45 @@ EXPORT_SYMBOL(_outsl);
  
  #define IO_CHECK_ALIGN(v,a) ((((unsigned long)(v)) & ((a) - 1)) == 0)
  
 +/*
-+ * The block operations below access the device one machine word at a time,
-+ * once the device side of the copy is aligned to it. The memory side may be
-+ * unaligned.
++ * The block operations below access the device in ascending address order:
++ * single bytes up to a four byte boundary, one four byte access if that is
++ * needed to reach a machine word boundary, machine words, one four byte
++ * access if at least four bytes are left, and single bytes for the rest.
++ * Only the device side has to be aligned; the memory side may be unaligned.
 + */
 +#define IO_WORD	sizeof(unsigned long)
 +
@@ -84,28 +102,38 @@ index bcc201c01514..03b194e6421f 100644
  
  	mb();
 -	while(n && !IO_CHECK_ALIGN(p, 4)) {
-+	while (n && !IO_CHECK_ALIGN(p, IO_WORD)) {
++	while (n && !IO_CHECK_ALIGN(p, 4)) {
  		*((volatile u8 *)p) = c;
  		p++;
  		n--;
  	}
 -	while(n >= 4) {
--		*((volatile u32 *)p) = lc;
--		p += 4;
--		n -= 4;
++	if (n >= 4 && !IO_CHECK_ALIGN(p, IO_WORD)) {
+ 		*((volatile u32 *)p) = lc;
+ 		p += 4;
+ 		n -= 4;
+ 	}
+-	while(n) {
 +	while (n >= IO_WORD) {
 +		*((volatile unsigned long *)p) = lc;
 +		p += IO_WORD;
 +		n -= IO_WORD;
- 	}
- 	while(n) {
++	}
++	if (n >= 4) {
++		*((volatile u32 *)p) = lc;
++		p += 4;
++		n -= 4;
++	}
++	while (n) {
  		*((volatile u8 *)p) = c;
-@@ -159,19 +167,20 @@ void _memcpy_fromio(void *dest, const volatile void __iomem *src,
+ 		p++;
+ 		n--;
+@@ -159,21 +179,36 @@ void _memcpy_fromio(void *dest, const volatile void __iomem *src,
  	void *vsrc = (void __force *) src;
  
  	mb();
 -	while(n && (!IO_CHECK_ALIGN(vsrc, 4) || !IO_CHECK_ALIGN(dest, 4))) {
-+	while (n && !IO_CHECK_ALIGN(vsrc, IO_WORD)) {
++	while (n && !IO_CHECK_ALIGN(vsrc, 4)) {
  		*((u8 *)dest) = *((volatile u8 *)vsrc);
  		eieio();
  		vsrc++;
@@ -114,25 +142,39 @@ index bcc201c01514..03b194e6421f 100644
  	}
 -	while(n >= 4) {
 -		*((u32 *)dest) = *((volatile u32 *)vsrc);
++	if (n >= 4 && !IO_CHECK_ALIGN(vsrc, IO_WORD)) {
++		put_unaligned(*((volatile u32 *)vsrc), (u32 *)dest);
++		eieio();
++		vsrc += 4;
++		dest += 4;
++		n -= 4;
++	}
 +	while (n >= IO_WORD) {
 +		put_unaligned(*((volatile unsigned long *)vsrc),
 +			      (unsigned long *)dest);
- 		eieio();
--		vsrc += 4;
--		dest += 4;
--		n -= 4;
++		eieio();
 +		vsrc += IO_WORD;
 +		dest += IO_WORD;
 +		n -= IO_WORD;
++	}
++	if (n >= 4) {
++		put_unaligned(*((volatile u32 *)vsrc), (u32 *)dest);
+ 		eieio();
+ 		vsrc += 4;
+ 		dest += 4;
+ 		n -= 4;
  	}
- 	while(n) {
+-	while(n) {
++	while (n) {
  		*((u8 *)dest) = *((volatile u8 *)vsrc);
-@@ -189,17 +198,18 @@ void _memcpy_toio(volatile void __iomem *dest, const void *src, unsigned long n)
+ 		eieio();
+ 		vsrc++;
+@@ -189,19 +224,32 @@ void _memcpy_toio(volatile void __iomem *dest, const void *src, unsigned long n)
  	void *vdest = (void __force *) dest;
  
  	mb();
 -	while(n && (!IO_CHECK_ALIGN(vdest, 4) || !IO_CHECK_ALIGN(src, 4))) {
-+	while (n && !IO_CHECK_ALIGN(vdest, IO_WORD)) {
++	while (n && !IO_CHECK_ALIGN(vdest, 4)) {
  		*((volatile u8 *)vdest) = *((u8 *)src);
  		src++;
  		vdest++;
@@ -140,18 +182,28 @@ index bcc201c01514..03b194e6421f 100644
  	}
 -	while(n >= 4) {
 -		*((volatile u32 *)vdest) = *((volatile u32 *)src);
--		src += 4;
--		vdest += 4;
++	if (n >= 4 && !IO_CHECK_ALIGN(vdest, IO_WORD)) {
++		*((volatile u32 *)vdest) = get_unaligned((u32 *)src);
+ 		src += 4;
+ 		vdest += 4;
 -		n-=4;
++		n -= 4;
++	}
 +	while (n >= IO_WORD) {
 +		*((volatile unsigned long *)vdest) =
 +			get_unaligned((unsigned long *)src);
 +		src += IO_WORD;
 +		vdest += IO_WORD;
 +		n -= IO_WORD;
++	}
++	if (n >= 4) {
++		*((volatile u32 *)vdest) = get_unaligned((u32 *)src);
++		src += 4;
++		vdest += 4;
++		n -= 4;
  	}
- 	while(n) {
+-	while(n) {
++	while (n) {
  		*((volatile u8 *)vdest) = *((u8 *)src);
--- 
-2.56.1
-
+ 		src++;
+ 		vdest++;

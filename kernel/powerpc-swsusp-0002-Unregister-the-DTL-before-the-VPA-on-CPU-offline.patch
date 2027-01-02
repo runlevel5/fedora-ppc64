@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Sat, 19 Dec 2026 10:25:00 +1100
+Subject: [PATCH] powerpc/pseries: Unregister the DTL before the VPA on CPU
+ offline
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+pseries_cpu_offline_self() unregisters the SLB shadow buffer and the
+VPA of the CPU, but not its dispatch trace log. A hypervisor refuses
+H_VPA_DEREG_VPA while a DTL is registered: KVM and QEMU return
+H_RESOURCE, and commit b1301797f303 ("powerpc/pseries: Fix kexec on
+recent firmware versions") met the same on PowerVM. The return value
+is not looked at, so on a CPU that has a DTL both stay registered, and
+commit f6aa37c51ec0 ("powerpc/pseries: unregister VPA when hot
+unplugging a CPU") has no effect there.
+
+Printing the return value in a QEMU guest built with
+VIRT_CPU_ACCOUNTING_NATIVE=y, which registers a DTL for every CPU at
+boot, under KVM HV on a POWER9, as its three secondary CPUs are taken
+offline (here by hibernation, before it takes the snapshot):
+
+  cpu 1 dtl_enable_mask 2, H_VPA_DEREG_VPA returned -16
+  cpu 2 dtl_enable_mask 2, H_VPA_DEREG_VPA returned -16
+  cpu 3 dtl_enable_mask 2, H_VPA_DEREG_VPA returned -16
+
+Unregister the DTL first, as pseries_kexec_cpu_down() does. With that
+all three return 0, and the CPUs come back online as before:
+vpa_init() registers the VPA and the DTL again.
+
+A DTL that was registered through debugfs (dtl.c) on a kernel without
+VIRT_CPU_ACCOUNTING_NATIVE used to survive the CPU going offline and
+coming back, for the same reason the VPA did. It is now unregistered
+with the rest, and has to be opened again.
+
+Fixes: f6aa37c51ec0 ("powerpc/pseries: unregister VPA when hot unplugging a CPU")
+Signed-off-by: Trung Lê <8@tle.id.au>
+---
+ arch/powerpc/platforms/pseries/hotplug-cpu.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/powerpc/platforms/pseries/hotplug-cpu.c b/arch/powerpc/platforms/pseries/hotplug-cpu.c
+index bc6926dbf148..6b1af010047a 100644
+--- a/arch/powerpc/platforms/pseries/hotplug-cpu.c
++++ b/arch/powerpc/platforms/pseries/hotplug-cpu.c
+@@ -70,6 +70,9 @@ static void pseries_cpu_offline_self(void)
+ 	else
+ 		xics_teardown_cpu();
+ 
++	/* The VPA cannot be unregistered while a DTL is registered */
++	if (get_lppaca()->dtl_enable_mask)
++		unregister_dtl(hwcpu);
+ 	unregister_slb_shadow(hwcpu);
+ 	unregister_vpa(hwcpu);
+ 	rtas_stop_self();

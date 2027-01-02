@@ -1,9 +1,7 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
-Date: Tue, 22 Dec 2026 01:15:01 +1100
-Subject: [PATCH 2/2] powerpc/io: Do not order every read in _memcpy_fromio()
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
+Date: Wed, 23 Dec 2026 11:29:42 +1100
+Subject: [PATCH] powerpc/io: Do not order every read in _memcpy_fromio()
 
 _memcpy_fromio() executes an eieio after every access, which orders each
 read against the next one. _memcpy_toio() and _memset_io() have never
@@ -38,24 +36,34 @@ off on the link does not change it.
 This was proposed before, without measurements:
 https://lore.kernel.org/linuxppc-dev/20250128135711.1625747-1-julian@outer-limits.org/
 
-Signed-off-by: Trung Lê <8@tle.id.au>
+[Rebased on v2 of "powerpc/io: Use machine word accesses in the I/O block
+operations", which has two more reads with an eieio. Carried in the Fedora
+package only: upstream this is waiting on the discussion of whether the
+eieio is needed for ordering.]
 ---
- arch/powerpc/kernel/io.c | 3 ---
- 1 file changed, 3 deletions(-)
+ arch/powerpc/kernel/io.c | 5 -----
+ 1 file changed, 5 deletions(-)
 
 diff --git a/arch/powerpc/kernel/io.c b/arch/powerpc/kernel/io.c
-index 03b194e6421f..ca20eb605302 100644
+index fa2f6badc768..da02582f8ddc 100644
 --- a/arch/powerpc/kernel/io.c
 +++ b/arch/powerpc/kernel/io.c
-@@ -169,7 +169,6 @@ void _memcpy_fromio(void *dest, const volatile void __iomem *src,
+@@ -181,14 +181,12 @@ void _memcpy_fromio(void *dest, const volatile void __iomem *src,
  	mb();
- 	while (n && !IO_CHECK_ALIGN(vsrc, IO_WORD)) {
+ 	while (n && !IO_CHECK_ALIGN(vsrc, 4)) {
  		*((u8 *)dest) = *((volatile u8 *)vsrc);
 -		eieio();
  		vsrc++;
  		dest++;
  		n--;
-@@ -177,14 +176,12 @@ void _memcpy_fromio(void *dest, const volatile void __iomem *src,
+ 	}
+ 	if (n >= 4 && !IO_CHECK_ALIGN(vsrc, IO_WORD)) {
+ 		put_unaligned(*((volatile u32 *)vsrc), (u32 *)dest);
+-		eieio();
+ 		vsrc += 4;
+ 		dest += 4;
+ 		n -= 4;
+@@ -196,21 +194,18 @@ void _memcpy_fromio(void *dest, const volatile void __iomem *src,
  	while (n >= IO_WORD) {
  		put_unaligned(*((volatile unsigned long *)vsrc),
  			      (unsigned long *)dest);
@@ -64,12 +72,16 @@ index 03b194e6421f..ca20eb605302 100644
  		dest += IO_WORD;
  		n -= IO_WORD;
  	}
- 	while(n) {
+ 	if (n >= 4) {
+ 		put_unaligned(*((volatile u32 *)vsrc), (u32 *)dest);
+-		eieio();
+ 		vsrc += 4;
+ 		dest += 4;
+ 		n -= 4;
+ 	}
+ 	while (n) {
  		*((u8 *)dest) = *((volatile u8 *)vsrc);
 -		eieio();
  		vsrc++;
  		dest++;
  		n--;
--- 
-2.56.1
-

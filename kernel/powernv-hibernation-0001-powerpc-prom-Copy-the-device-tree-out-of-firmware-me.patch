@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 28 Dec 2026 09:43:07 +1100
+Subject: [PATCH] powerpc/prom: Copy the device tree out of firmware memory for
+ hibernation
+
+The kernel keeps pointers into the flattened device tree for as long as
+it runs: the unflattened tree points at the property values in the blob.
+move_device_tree() leaves the blob where the kernel was given it unless it
+is in the way.
+
+When skiboot starts the kernel itself, which is how a kernel in flash and
+a kernel given to QEMU with -kernel are started, the blob lies in memory
+that the firmware keeps, inside one of the ranges that it lists in
+"reserved-ranges", and the firmware builds the blob again on every boot.
+The next patch leaves those ranges out of the hibernation image. The tree
+that the restored kernel points into would then be whatever the boot that
+loaded the image has at that address.
+
+Take a copy in the kernel's own memory when hibernation is configured and
+the blob lies in such a range, so that the tree is part of the image.
+A kernel that is started by kexec, as it is from Petitboot, is given its
+tree in memory that kexec loaded it into, and nothing changes for it, nor
+where there is no "reserved-ranges" property.
+
+Without the copy, switched off with a test patch, a resume in QEMU goes
+through, and taking a CPU offline and back afterwards warns "no OF node
+found for CPU 1" from the cache information code, twice.
+
+Tested with gcov on this file: every line that this adds has run, in
+QEMU where skiboot starts the kernel and on a Blackbird where Petitboot
+starts it with kexec.
+---
+ arch/powerpc/kernel/prom.c | 32 +++++++++++++++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/arch/powerpc/kernel/prom.c b/arch/powerpc/kernel/prom.c
+index d218c8cc1f73..a5b40ad66373 100644
+--- a/arch/powerpc/kernel/prom.c
++++ b/arch/powerpc/kernel/prom.c
+@@ -107,6 +107,35 @@ static inline int overlaps_initrd(unsigned long start, unsigned long size)
+ #endif
+ }
+ 
++/*
++ * Does the device tree lie in memory that the firmware keeps for itself?
++ * A hibernation image leaves that memory out, and the firmware builds the
++ * tree again on every boot, while the kernel keeps pointers into the tree
++ * that it was booted with.
++ */
++static bool __init in_firmware_memory(unsigned long start, unsigned long size)
++{
++	const __be32 *prop;
++	int len, i;
++
++	if (!IS_ENABLED(CONFIG_HIBERNATION))
++		return false;
++
++	prop = of_get_flat_dt_prop(of_get_flat_dt_root(), "reserved-ranges",
++				   &len);
++	if (!prop)
++		return false;
++
++	for (i = 0; i < len / (sizeof(*prop) * 4); i++) {
++		u64 base = of_read_number(prop + (i * 4) + 0, 2);
++		u64 rsize = of_read_number(prop + (i * 4) + 2, 2);
++
++		if (rsize && start < base + rsize && base < start + size)
++			return true;
++	}
++	return false;
++}
++
+ /**
+  * move_device_tree - move tree to an unused area, if needed.
+  *
+@@ -126,7 +155,8 @@ static void __init move_device_tree(void)
+ 
+ 	if ((memory_limit && (start + size) > PHYSICAL_START + memory_limit) ||
+ 	    !memblock_is_memory(start + size - 1) ||
+-	    overlaps_crashkernel(start, size) || overlaps_initrd(start, size)) {
++	    overlaps_crashkernel(start, size) || overlaps_initrd(start, size) ||
++	    in_firmware_memory(start, size)) {
+ 		p = memblock_alloc_raw(size, PAGE_SIZE);
+ 		if (!p)
+ 			panic("Failed to allocate %lu bytes to move device tree\n",
+-- 
+2.98.0
+

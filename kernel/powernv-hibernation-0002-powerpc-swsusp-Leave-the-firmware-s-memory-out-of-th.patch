@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
+Date: Mon, 28 Dec 2026 09:43:08 +1100
+Subject: [PATCH] powerpc/swsusp: Leave the firmware's memory out of the image
+
+On PowerNV the memory that the firmware keeps is ordinary memory to the
+kernel: it is reserved, but it is mapped, so the hibernation snapshot
+copies it. A resume then writes the copy back, which puts the state that
+the firmware had when the image was made underneath the firmware that is
+running now.
+
+The firmware lists that memory in the "reserved-ranges" property of the
+root node, which prom.c reserves already: skiboot itself and, on a real
+machine, what the other firmware components keep, such as the HOMER, the
+OCC and the hostboot runtime images. Register those ranges as nosave
+as well, which keeps them out of the image and so out of the copy back.
+Where there is no such property this does nothing.
+
+Nothing checks that the boot which loads the image has the same ranges as
+the boot which made it. They come from the firmware and the memory that
+is installed, and a resume after either has changed is not expected to
+work.
+
+The hostboot runtime data is written by the opal-prd daemon. What that
+daemon has in its own memory goes into the image and the data does not,
+so the two no longer agree after a resume. Nothing is done about that
+here.
+
+With this switched off by a test patch, the secondary CPUs do not come
+back after a resume in QEMU: each in turn fails to come up after 100
+seconds ("Error taking CPU1 up: -2"). The run was stopped after the
+third.
+
+Tested with gcov on this file, in QEMU and on a Blackbird. Every line
+that this adds has run but two that I do not know how to reach: the
+return when there is no root node, and the skip of a range of size zero.
+---
+ arch/powerpc/include/asm/setup.h   |  6 +++++
+ arch/powerpc/kernel/setup-common.c |  1 +
+ arch/powerpc/kernel/swsusp.c       | 35 ++++++++++++++++++++++++++++++
+ 3 files changed, 42 insertions(+)
+
+diff --git a/arch/powerpc/include/asm/setup.h b/arch/powerpc/include/asm/setup.h
+index 6d60ea4868ab..cadbe5e39a7d 100644
+--- a/arch/powerpc/include/asm/setup.h
++++ b/arch/powerpc/include/asm/setup.h
+@@ -93,6 +93,12 @@ unsigned long __init prom_init(unsigned long r3, unsigned long r4,
+ 
+ extern struct seq_buf ppc_hw_desc;
+ 
++#ifdef CONFIG_HIBERNATION
++void swsusp_nosave_firmware_memory(void);
++#else
++static inline void swsusp_nosave_firmware_memory(void) { }
++#endif
++
+ #endif /* !__ASSEMBLER__ */
+ 
+ #endif	/* _ASM_POWERPC_SETUP_H */
+diff --git a/arch/powerpc/kernel/setup-common.c b/arch/powerpc/kernel/setup-common.c
+index 4afaba19b586..480eb5c8eee6 100644
+--- a/arch/powerpc/kernel/setup-common.c
++++ b/arch/powerpc/kernel/setup-common.c
+@@ -925,6 +925,7 @@ void __init setup_arch(char **cmdline_p)
+ 
+ 	/* Unflatten the device-tree passed by prom_init or kexec */
+ 	unflatten_device_tree();
++	swsusp_nosave_firmware_memory();
+ 
+ 	/*
+ 	 * Initialize cache line/block info from device-tree (on ppc64) or
+diff --git a/arch/powerpc/kernel/swsusp.c b/arch/powerpc/kernel/swsusp.c
+index 41dcb2175299..3c41b541e2ab 100644
+--- a/arch/powerpc/kernel/swsusp.c
++++ b/arch/powerpc/kernel/swsusp.c
+@@ -7,8 +7,13 @@
+ 
+ #include <linux/sched.h>
+ #include <linux/suspend.h>
++#include <linux/init.h>
++#include <linux/of.h>
++#include <linux/pfn.h>
++#include <linux/printk.h>
+ #include <asm/current.h>
+ #include <asm/mmu_context.h>
++#include <asm/setup.h>
+ #include <asm/switch_to.h>
+ 
+ void save_processor_state(void)
+@@ -31,3 +36,33 @@ void restore_processor_state(void)
+ 	switch_mmu_context(current->active_mm, current->active_mm, NULL);
+ #endif
+ }
++
++/*
++ * Memory the firmware keeps for itself is mapped by the kernel, so the
++ * snapshot would include it, and a resume would put a stale copy of the
++ * firmware's own data back underneath the running firmware. Leave those
++ * ranges out of the image.
++ */
++void __init swsusp_nosave_firmware_memory(void)
++{
++	struct device_node *root;
++	const __be64 *ranges;
++	int len, i;
++
++	root = of_find_node_by_path("/");
++	if (!root)
++		return;
++
++	ranges = of_get_property(root, "reserved-ranges", &len);
++	for (i = 0; ranges && i + 1 < len / (int)sizeof(*ranges); i += 2) {
++		u64 base = be64_to_cpu(ranges[i]);
++		u64 size = be64_to_cpu(ranges[i + 1]);
++
++		if (!size)
++			continue;
++		pr_info("hibernation: not saving firmware memory %#llx-%#llx\n",
++			base, base + size - 1);
++		register_nosave_region(PFN_DOWN(base), PFN_UP(base + size));
++	}
++	of_node_put(root);
++}
+-- 
+2.98.0
+
