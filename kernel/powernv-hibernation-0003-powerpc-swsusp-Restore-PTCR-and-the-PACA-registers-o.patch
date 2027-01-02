@@ -69,7 +69,7 @@ them.
  3 files changed, 85 insertions(+), 2 deletions(-)
 
 diff --git a/arch/powerpc/kernel/swsusp.c b/arch/powerpc/kernel/swsusp.c
-index 3c41b541e2ab..8f749243575e 100644
+index 3c41b541e2ab..4c0857474b57 100644
 --- a/arch/powerpc/kernel/swsusp.c
 +++ b/arch/powerpc/kernel/swsusp.c
 @@ -12,10 +12,19 @@
@@ -85,7 +85,7 @@ index 3c41b541e2ab..8f749243575e 100644
  #include <asm/switch_to.h>
  
 +#ifdef CONFIG_PPC_BOOK3S_64
-+/* PTCR of this kernel if it owns the register, for swsusp_copy_back() */
++/* PTCR of this kernel if it owns the register, for swsusp_arch_resume() */
 +unsigned long swsusp_ptcr;
 +#endif
 +
@@ -105,7 +105,7 @@ index 3c41b541e2ab..8f749243575e 100644
  }
  
 diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
-index 7124d8215521..14e4b89aa6fa 100644
+index 7124d8215521..a6855f1e3213 100644
 --- a/arch/powerpc/kernel/swsusp_64.c
 +++ b/arch/powerpc/kernel/swsusp_64.c
 @@ -15,6 +15,9 @@
@@ -125,7 +125,7 @@ index 7124d8215521..14e4b89aa6fa 100644
 +
 +		/*
 +		 * The nest MMU has a PTCR of its own, which the firmware sets;
-+		 * swsusp_copy_back() has seen to that of the CPU. It listens
++		 * swsusp_arch_resume() has seen to that of the CPU. It listens
 +		 * to tlbie for what it has cached of the loading kernel's
 +		 * tables.
 +		 */

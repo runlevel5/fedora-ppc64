@@ -38,7 +38,11 @@ on writing to the loading kernel's page after the kernel of the image
 has taken the memory over, and LDBAR of the CPU keeps what it had. Stop
 the counters of the core and clear LDBAR from a syscore suspend
 operation, which runs before an image is made and before one is
-restored.
+restored. Where the kernel goes on after that, a thread_imc event gets
+LDBAR back when its task is next switched in, and a trace_imc event for
+a CPU never does: keep the value, and write it back from the resume
+operation. LDBAR is left alone under an ultravisor, as the idle code
+leaves it.
 
 The nest counters are stopped by the firmware when it boots, and again
 by the kernel that loads the image. The node of the CPU that resumes
@@ -58,7 +62,10 @@ What this does not do:
   core has may stop counting, and new ones fail or do not count, until the
   kernel has tried again with success: when the first CPU of the core
   comes online after all of them were offline, or when a core_imc
-  event is opened for it while it has none.
+  event is opened for it while it has none. Opening a core_imc event is
+  the only thing that does it for a core that stays online, and it does
+  it also where the event is then refused because thread_imc or
+  trace_imc events are in use.
 
 - If the firmware refuses to start the counters of a core or of a node
   again, a message is all there is, and its events read nothing until
@@ -67,10 +74,26 @@ What this does not do:
 - An event on a CPU of another core than the one that resumes does not
   count after the resume, and neither does a nest event on another
   node. That is not new: it is what happens to them when the CPUs of
-  the core or the node go offline and come back at any other time.
+  the core or the node go offline and come back at any other time. The
+  same goes for what follows from it: where a core had more than one
+  core_imc event when its CPUs went offline, closing them does not give
+  the counters up, and thread_imc and trace_imc events are refused
+  until the machine is restarted.
 
-- A thread_imc or trace_imc event of the task that hibernates does not
-  count until it is next scheduled in, which sets LDBAR again.
+- A trace_imc event for a CPU stops giving samples when another CPU of
+  its core goes offline and comes back, with no hibernation: on the
+  Blackbird, from about 130 a second on a busy CPU to about one in five
+  seconds. All CPUs but one go offline for a hibernation, so such an
+  event gives next to nothing after it, with this as without. What this
+  does for trace mode can therefore only be seen in the register that
+  enables the counters of the core.
+
+- Only the CPU that loads an image has LDBAR cleared. Another CPU of
+  the loading kernel that had a trace_imc event keeps its value until
+  the kernel of the image brings the CPU online.
+
+- What was written to imc_mode and imc_cmd in debugfs for the nest
+  counters is not written again after a resume from power off.
 
 - Trace mode on a core that the kernel which loaded the image did not
   bring up: the firmware does not take an address for it, and only
@@ -98,10 +121,15 @@ powered off:
   jump in what it reports, and events started after the resume count
   on all 8 cores.
 
-The same through a resume in place.
+The same through a resume in place, with the version before this one,
+which did not keep LDBAR.
 
-With the version before the last, which did not have the syscore
-suspend operation yet:
+A resume in place with a trace_imc event open on all CPUs: the register
+that enables the counters of the core of the CPU that resumes reads the
+same after the resume as before, enabled, and so does PDBAR.
+
+With an earlier version, which had neither the syscore suspend
+operation nor the handling of LDBAR:
 
 - One core offline across a hibernation with the machine powered off.
   It has the other kernel's address after the resume, also after an
@@ -109,14 +137,11 @@ suspend operation yet:
   because the CPU is offline, and its own once it is brought online.
   It counts then.
 
-- Two resumes in place with a trace_imc event open on all CPUs: the
-  register that enables the counters of the core of the CPU that
-  resumes reads the same after the resume as before, enabled.
-
-All lines that this adds ran in those runs, but those for a firmware
-call that fails and those that fail an event for a marked core where
-tasks are switched. Not tested: more than one chip, and a kernel that
-loads an image while it has events of its own.
+Of the lines that this adds, these did not run in any of the runs:
+those for a firmware call that fails, the new attempt from
+core_imc_event_init(), and those that fail an event for a marked core
+where tasks are switched. Not tested: more than one chip, a kernel
+that loads an image while it has events of its own, and an ultravisor.
 ---
  arch/powerpc/include/asm/imc-pmu.h |   2 +
  arch/powerpc/perf/imc-pmu.c        | 177 +++++++++++++++++++++++++++++

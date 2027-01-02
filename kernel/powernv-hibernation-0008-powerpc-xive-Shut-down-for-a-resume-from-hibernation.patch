@@ -108,13 +108,14 @@ for a queue, an IPI and a route that are not restored were made to print
 with a test patch. The spapr part ran in a pseries guest with XIVE.
 ---
  arch/powerpc/include/asm/xive.h          |   3 +
- arch/powerpc/kernel/swsusp_64.c          |  25 ++++
+ arch/powerpc/kernel/swsusp.c             |   2 +-
+ arch/powerpc/kernel/swsusp_64.c          |  27 +++-
  arch/powerpc/kernel/swsusp_asm64.S       |   4 +-
  arch/powerpc/sysdev/xive/common.c        |  73 ++++++++++
  arch/powerpc/sysdev/xive/native.c        | 162 ++++++++++++++++++++++-
  arch/powerpc/sysdev/xive/spapr.c         |  20 +++
  arch/powerpc/sysdev/xive/xive-internal.h |   2 +
- 7 files changed, 286 insertions(+), 3 deletions(-)
+ 8 files changed, 288 insertions(+), 5 deletions(-)
 
 diff --git a/arch/powerpc/include/asm/xive.h b/arch/powerpc/include/asm/xive.h
 index 4e3e3358993c..c7d76ba360cc 100644
@@ -138,8 +139,21 @@ index 4e3e3358993c..c7d76ba360cc 100644
  static inline void xive_flush_interrupt(void) { }
  
  static inline u32 xive_native_alloc_vp_block(u32 max_vcpus) { return XIVE_INVALID_VP; }
+diff --git a/arch/powerpc/kernel/swsusp.c b/arch/powerpc/kernel/swsusp.c
+index 4c0857474b57..8f749243575e 100644
+--- a/arch/powerpc/kernel/swsusp.c
++++ b/arch/powerpc/kernel/swsusp.c
+@@ -21,7 +21,7 @@
+ #include <asm/switch_to.h>
+ 
+ #ifdef CONFIG_PPC_BOOK3S_64
+-/* PTCR of this kernel if it owns the register, for swsusp_arch_resume() */
++/* PTCR of this kernel if it owns the register, for swsusp_copy_back() */
+ unsigned long swsusp_ptcr;
+ #endif
+ 
 diff --git a/arch/powerpc/kernel/swsusp_64.c b/arch/powerpc/kernel/swsusp_64.c
-index b276fce4af1a..35f41dfac680 100644
+index 7104d0e4f1c7..35f41dfac680 100644
 --- a/arch/powerpc/kernel/swsusp_64.c
 +++ b/arch/powerpc/kernel/swsusp_64.c
 @@ -11,17 +11,40 @@
@@ -183,6 +197,15 @@ index b276fce4af1a..35f41dfac680 100644
  
  /* @saved_tb: the timebase when the image was taken */
  void do_after_copyback(u64 saved_tb)
+@@ -44,7 +67,7 @@ void do_after_copyback(u64 saved_tb)
+ 
+ 		/*
+ 		 * The nest MMU has a PTCR of its own, which the firmware sets;
+-		 * swsusp_arch_resume() has seen to that of the CPU. It listens
++		 * swsusp_copy_back() has seen to that of the CPU. It listens
+ 		 * to tlbie for what it has cached of the loading kernel's
+ 		 * tables.
+ 		 */
 @@ -72,6 +95,8 @@ void do_after_copyback(u64 saved_tb)
  #endif
  	hibernate_resume_timebase(saved_tb);

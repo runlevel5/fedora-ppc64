@@ -23,8 +23,8 @@ registers of another device:
 without end, and the resume does not finish.
 
 In the kernel of the image, once it has been copied back and where the
-hash table is the hypervisor's, remove the entries that are not bolted.
-The kernel gets its own by faulting.
+hash table is the hypervisor's, remove the entries that are not bolted
+and not of the VRMA. The kernel gets its own by faulting.
 
 The bolted entries for the linear mapping are left: they are the same
 for the same kernel on the same memory, booted alike, and all of this
@@ -37,8 +37,9 @@ What this does not do:
 
 - It reads all of the hash table, four entries to a hypervisor call,
   with interrupts off and one CPU online, and makes another call for
-  each entry that it removes. For a table of 1 GB, which a guest of
-  64 to 128 GB has, that is 17 million calls to read it. I know of no
+  each entry that it removes. For a table of 1 GB, which QEMU gives a
+  guest of more than 64 and up to 128 GB, that is 17 million calls to
+  read it. I know of no
   call that removes the entries that are not bolted. H_CLEAR_HPT
   removes the linear mapping as well, and a guest cannot put that back
   from real mode as kexec does, since it only reaches its RMA there.
@@ -46,7 +47,7 @@ What this does not do:
 - Nothing checks that the two kernels were booted alike. The bolted
   entries for the linear mapping depend on it: on the segment size,
   and on whether KFENCE was on at boot, which decides the page size of
-  the linear mapping.
+  the linear mapping where pages larger than 64K are on offer for it.
 
 - It assumes a hash table of the size that the kernel of the image had.
   After a resize the two differ, and a resume was wrong before this
@@ -59,8 +60,10 @@ What this does not do:
 
 - With 256 MB segments (disable_1tb_segments) the kernel of the image
   oopses on corrupted memory soon after some resumes, without these
-  patches and with them: in 3 of 20 runs without, and in 8 of 40 with,
-  under TCG and under KVM. I have not looked into that.
+  patches and with them. With KFENCE off, in 3 of 20 runs without
+  them, where 2 more ended in the machine checks, and in 6 of 20 with
+  all three, under TCG and under KVM; with KFENCE on, in 2 of 20 with
+  all three. I have not looked into that.
 
 Tested with a hash guest (disable_radix) of QEMU's pseries machine with
 an NVMe disk, an e1000e and a USB disk, ic-mode=xics, 4 CPUs, 4 GB, one
@@ -69,15 +72,18 @@ and the vmemmap have 64K pages there. Runs that resume with the three
 devices working:
 
 - Without this, TCG: 25 of 32; the others end in the machine checks
-  above. KVM on a POWER9 host (radix): 15 of 16; in the other the
-  e1000e does not work after the resume ("Hardware Error").
+  above. In 8 of the 32 the boot that resumes was asked for 16 MB huge
+  pages on its command line, which the guest ignores. KVM on a POWER9
+  host (radix): 15 of 16; in the other the e1000e does not work after
+  the resume ("Hardware Error").
 
 - With this and the previous patch only: 12 of 12 under TCG and 8 of 8
   under KVM.
 
 - With this and the next two patches: 4 of 4 under TCG, and with
   earlier versions of them, which did the same with KFENCE off, 32 of
-  32 under TCG and 12 of 12 under KVM.
+  32 under TCG, 12 of those with that command line, and 12 of 12 under
+  KVM.
 
 Not tested: PowerVM, a guest larger than 4 GB, a linear mapping of
 16 MB pages.

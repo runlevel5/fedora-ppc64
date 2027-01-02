@@ -35,7 +35,7 @@ What this does not do:
   mapped, and when the object is used again it gets a second entry.
 
 - Making the image still reads the pages of the pool that are not
-  mapped, with a KFENCE report for each, about 290 per image in the
+  mapped, with a KFENCE report for each, 270 to 300 per image in the
   runs below. That is for "powerpc/64s: Tell the hibernation snapshot
   which pages KFENCE has unmapped" to stop, which these runs did not
   have.

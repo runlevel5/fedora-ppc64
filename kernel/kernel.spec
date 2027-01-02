@@ -1176,23 +1176,27 @@ Patch127: powerpc-swsusp-0008-Don-t-restore-the-timebase-in-an-LPAR.patch
 # https://lore.kernel.org/driver-core/20261223082558.39991-1-8@tle.id.au/
 Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-blocked.patch
 
-# PowerNV hibernation: the series as it stands on 2027-01-01, 14 patches. Not
-# posted yet and still under review. Kept here as a backup and NOT applied.
+# PowerNV hibernation: the series as it stands on 2027-01-02, 14 patches. Not
+# posted yet; reviewed, with the cover letter checked against the logs. Kept
+# here as a backup and NOT applied.
 # Goes on top of the powerpc/swsusp patches and the driver core fix above.
 # On a Blackbird (32 threads, v7.4 with Fedora's patches), patches 1-12 went
-# through 21 in-place test_resume cycles and nine hibernate, power off and
-# resume cycles through Petitboot from 2026-12-29 to 2027-01-02. Two more
-# hibernations hung in the device freeze while a USB hub was being
-# enumerated; the second time it was a monitor's hub that reconnected every
-# 30 seconds with the monitor's KVM switch in its automatic mode.
-# Patch 13 (IMC) ran there on 2027-01-02 through a power off cycle and an
-# in-place cycle, and in the version before that with one core offline and
-# with a trace mode event open. The version here also saves and restores
-# LDBAR, after a fifth review; that change has not run on the machine yet.
-# Patch 14 (watchdog)
-# ran there in three power off cycles and three in-place cycles, but the report it
-# prevents only shows in QEMU, where making the image is slow. Conditions of
-# those runs:
+# through 22 in-place test_resume cycles and ten hibernate, power off and
+# resume cycles through Petitboot from 2026-12-29 to 2027-01-02. What did
+# not go through in that time: two hibernations hung in the device freeze
+# while a USB hub was being enumerated (the second time a monitor's hub that
+# reconnected every 30 seconds with the monitor's KVM switch in its automatic
+# mode); one made its image and could not write it, because the PHB of the
+# NVMe card was fenced as the disk's driver set its interrupts up again.
+# Patch 13 (IMC) in the version here ran there on 2027-01-02 through an
+# in-place cycle with a trace mode event open and a power off cycle with a
+# core and a nest event open; earlier versions also with one core offline.
+# A trace mode event for a CPU stops giving samples when a sibling CPU goes
+# offline and online, with or without hibernation, so after a resume only
+# the register that enables the mode can be checked.
+# Patch 14 (watchdog) ran there in the cycles from the evening of 2027-01-01
+# on, but the report it prevents only shows in QEMU, where making the image
+# is slow. Conditions of those runs:
 #  - text console, and twice each with a GNOME session on the ASPEED: the
 #    session came back every time. After the first power off the monitor
 #    had no signal until the connector was probed again; after the second,
@@ -1208,7 +1212,8 @@ Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-block
 #  - pcie_aspm.policy=performance. The PHB of an add-in card carrying the NVMe
 #    root disk is fenced by the firmware now and then, with or without
 #    hibernation. A fence during the device freeze is not recovered: the root
-#    disk is removed and the machine panics.
+#    disk is removed and the machine panics. It happened fifteen times on
+#    2027-01-01 and 02, twelve of them with nothing hibernating.
 Patch150: powernv-hibernation-0001-powerpc-prom-Copy-the-device-tree-out-of-firmware-me.patch
 Patch151: powernv-hibernation-0002-powerpc-swsusp-Leave-the-firmware-s-memory-out-of-th.patch
 Patch152: powernv-hibernation-0003-powerpc-swsusp-Restore-PTCR-and-the-PACA-registers-o.patch
@@ -1239,7 +1244,8 @@ Patch165: powerpc-kfence-hibernation-0002-powerpc-64s-Tell-the-hibernation-snaps
 # (TCG and KVM) a hash guest then resumes every time, also with KFENCE on,
 # where it never did. Four patches: a C wrapper for the resume entry, the
 # removal, KFENCE, and the vmemmap, which no test is known to have needed.
-# Reviewed twice as one patch; limits are in the patches (cost on large
+# Reviewed twice as one patch, the four messages checked twice against the
+# code and the results; limits are in the patches (cost on large
 # guests, PowerVM untested, 256 MB segments broken with and without them).
 # Goes on top of the powerpc/swsusp patches. Not posted. Kept here as a
 # backup and NOT applied.
