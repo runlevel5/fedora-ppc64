@@ -1232,8 +1232,10 @@ Patch163: powernv-hibernation-0014-powerpc-swsusp-Touch-the-hard-lockup-watchdog
 # powerpc/64s: tell the hibernation snapshot which pages KFENCE has unmapped.
 # Without it, creating an image with KFENCE on reads the protected pages of
 # the KFENCE pool and logs KFENCE reports: 488 for one image on a Blackbird,
-# none with these (2027-01-02, two in-place cycles and one through a power
-# off). Reviewed once, not posted. Kept here as a backup and NOT applied.
+# none with these (2027-01-02, four in-place cycles and three through a
+# power off). Posted to linuxppc-dev on 2027-01-02:
+# https://lore.kernel.org/r/20270102073526.32191-1-8@tle.id.au
+# Kept here as a backup and NOT applied.
 Patch164: powerpc-kfence-hibernation-0001-mm-Let-an-architecture-provide-kernel_page_present-o.patch
 Patch165: powerpc-kfence-hibernation-0002-powerpc-64s-Tell-the-hibernation-snapshot-which-page.patch
 

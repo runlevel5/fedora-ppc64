@@ -26,8 +26,8 @@ KFENCE reports it and gives up the protection of that page:
 With the default pool of 255 objects that is one report for each of its
 257 guard pages and one for each freed object that has not been used
 again, about 290 for one image in QEMU and 488 on a machine, printed
-with interrupts off and one CPU online. Each of them
-taints the kernel, and with panic_on_warn the first one is a panic.
+with interrupts off and one CPU online. Each of them taints the kernel,
+and with panic_on_warn the first one is a panic.
 
 Provide kernel_page_present() on 64-bit Book3S. Under radix it walks the
 kernel page table. Under hash the linear mapping is not in the Linux
@@ -85,7 +85,7 @@ another problem, which this does not address.
 On a Blackbird (POWER9, radix, 160 GB), with v7.4 and those patches,
 counted on the console: 488 reports for one image without this (211
 invalid, 46 out-of-bounds and 231 use-after-free reads), none with it
-in two hibernations with a resume in place and one with the machine
+in four hibernations with a resume in place and three with the machine
 powered off. All resume.
 
 arch/powerpc/mm, kernel/power and mm/vmalloc.o build from
