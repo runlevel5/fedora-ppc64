@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
-Date: Sat, 2 Jan 2027 09:59:35 +1100
+Date: Sat, 2 Jan 2027 11:58:13 +1100
 Subject: [PATCH] powerpc/64s/hash: Put the vmemmap entries in again on resume
  in a guest
 
@@ -15,19 +15,17 @@ Put the entries in again from vmemmap_list.
 A block that only the loading kernel had stays bolted.
 
 I do not know of a run where the blocks were anywhere else in the two
-boots, so what the tests of the two previous patches show for this one
-is that taking the entries out and putting the same ones in does no
-harm: all of the runs "with" there have it, and the runs without it
-resume as well. In 12 of them the loading
-kernel was booted with 24 huge pages of 16 MB that the kernel of the
-image did not have, which I had expected to move the vmemmap and which
-did not, as far as I can tell.
+boots, and did not manage to make one. What the runs show for this
+patch is that taking the entries out and putting the same ones in does
+no harm: the runs of the two previous patches with all of the patches
+have it, and the runs without it resume as well. The vmemmap has 64K
+pages in all of them; one of 16 MB pages has not been run.
 ---
  arch/powerpc/mm/book3s64/hash_utils.c | 22 ++++++++++++++++++++--
  1 file changed, 20 insertions(+), 2 deletions(-)
 
 diff --git a/arch/powerpc/mm/book3s64/hash_utils.c b/arch/powerpc/mm/book3s64/hash_utils.c
-index 20a5ae9cbd77..8424e9268dd1 100644
+index 20a5ae9cbd77..e4f21b1f2edf 100644
 --- a/arch/powerpc/mm/book3s64/hash_utils.c
 +++ b/arch/powerpc/mm/book3s64/hash_utils.c
 @@ -593,19 +593,37 @@ void hash__hibernate_restore_prepare(void)
@@ -38,8 +36,8 @@ index 20a5ae9cbd77..8424e9268dd1 100644
 - * is removed.
 + * them. Those for the vmemmap point to the blocks that the loading kernel
 + * allocated for it, which need not be where this kernel has its own: put in
-+ * this kernel's. Those for the pool of KFENCE are seen to above. Everything
-+ * else is removed.
++ * this kernel's. Those for the pool of KFENCE are seen to above. What is not
++ * bolted is removed.
   *
   * This assumes a table of the size that this kernel had, and does nothing
   * about the few mappings that are bolted before the page tables can be used.
@@ -64,7 +62,7 @@ index 20a5ae9cbd77..8424e9268dd1 100644
 +		if (htab_bolt_mapping(vb->virt_addr, vb->virt_addr + size,
 +				      vb->phys, pgprot_val(PAGE_KERNEL),
 +				      mmu_vmemmap_psize, mmu_kernel_ssize) < 0)
-+			panic("hibernation: unable to map the vmemmap again\n");
++			panic("hibernation: unable to map the vmemmap again");
 +	}
 +#endif
  }

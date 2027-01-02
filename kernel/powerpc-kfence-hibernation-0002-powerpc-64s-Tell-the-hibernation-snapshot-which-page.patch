@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
-Date: Sat, 2 Jan 2027 02:59:07 +1100
+Date: Sat, 2 Jan 2027 11:59:38 +1100
 Subject: [PATCH] powerpc/64s: Tell the hibernation snapshot which pages KFENCE
  has unmapped
 
@@ -23,8 +23,10 @@ KFENCE reports it and gives up the protection of that page:
    hibernate+0x38c/0x7cc
    state_store+0x84/0x90
 
-With the default pool of 255 objects that is 300 to 500 reports for one
-image, printed with interrupts off and one CPU online. Each of them
+With the default pool of 255 objects that is one report for each of its
+257 guard pages and one for each freed object that has not been used
+again, about 290 for one image in QEMU and 488 on a machine, printed
+with interrupts off and one CPU online. Each of them
 taints the kernel, and with panic_on_warn the first one is a panic.
 
 Provide kernel_page_present() on 64-bit Book3S. Under radix it walks the
@@ -46,10 +48,7 @@ does not allow it together with hibernation, which is the only user of
 this function.
 
 32-bit Book3S and 8xx have KFENCE and hibernation too and are left as
-they are, with the reports. They can map memory with block mappings that
-are not in the page table, where a wrong answer from
-kernel_page_present() would drop reserved pages from the image, and I
-have no hibernation test for them.
+they are, with the reports: I have no hibernation test for them.
 
 This is not done in the snapshot code or in KFENCE for all
 architectures. Those that select ARCH_HAS_SET_DIRECT_MAP answer the
@@ -91,7 +90,9 @@ powered off. All resume.
 
 arch/powerpc/mm, kernel/power and mm/vmalloc.o build from
 ppc64le_defconfig with KFENCE and hibernation each on and off, and with
-4K pages. A build without the hash MMU was not made.
+4K pages, and a kernel without the hash MMU and without hibernation
+links. The runs in QEMU were made before find_init_mm_pte() was given
+NULL for the size that it is not asked for here.
 ---
  arch/powerpc/include/asm/set_memory.h |  9 +++++++++
  arch/powerpc/mm/book3s64/hash_utils.c | 24 ++++++++++++++++++++++++

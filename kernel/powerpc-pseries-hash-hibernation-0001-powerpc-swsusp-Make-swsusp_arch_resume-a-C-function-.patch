@@ -1,10 +1,10 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Trung=20L=C3=AA?= <8@tle.id.au>
-Date: Sat, 2 Jan 2027 09:59:28 +1100
+Date: Sat, 2 Jan 2027 11:58:06 +1100
 Subject: [PATCH] powerpc/swsusp: Make swsusp_arch_resume() a C function on
  64-bit
 
-The next patches have something to do in the kernel that loads a
+A later patch has something to do in the kernel that loads a
 hibernation image, right before the image is copied back. Rename the
 assembly to swsusp_copy_back() and call it from a C function.
 

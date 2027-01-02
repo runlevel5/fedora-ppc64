@@ -19,6 +19,10 @@ set_direct_map_default_noflush(), and SECRETMEM gets built.
 Let an architecture define kernel_page_present() without the option,
 the way can_set_direct_map() can be overridden with it.
 
+The comment at safe_copy_page() said that the stub is what is used
+without CONFIG_DEBUG_PAGEALLOC, which has not been so for a while; say
+what decides it now.
+
 hibernate_map_page() maps a page that is not present with
 debug_pagealloc_map_pages() when the option is not selected, which does
 nothing unless debug_pagealloc is on. So an architecture that does this
