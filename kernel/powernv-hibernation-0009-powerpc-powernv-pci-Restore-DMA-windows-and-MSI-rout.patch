@@ -23,11 +23,10 @@ pnv_pci_ioda2_set_window() and pnv_pci_ioda2_unset_window() into helpers
 of their own, as the restore must not link or unlink the tables.
 
 The device groups themselves are not set up again: both kernels are
-taken to have made the same ones, as the same kernel is expected to
-when it is booted twice on the same machine with the same devices and
-command line. Nothing checks it.
-Groups that were made later, for a hotplugged device or for the virtual
-functions of SR-IOV, are not covered.
+taken to have made the same ones, as the same kernel is expected to when
+it is booted twice on the same machine with the same devices and command
+line. Nothing checks it. Groups that were made later, for a hotplugged
+device or for the virtual functions of SR-IOV, are not covered.
 
 With the restore switched off by a test patch, a resume in QEMU with
 iommu=nobypass does not finish. With the bypass window in use, which is
