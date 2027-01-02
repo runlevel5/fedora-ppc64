@@ -1180,6 +1180,7 @@ Patch140: driver-core-0001-Don-t-reorder-deferred-devices-while-probing-is-block
 # posted yet; reviewed, with the cover letter checked against the logs. Kept
 # here as a backup and NOT applied.
 # Goes on top of the powerpc/swsusp patches and the driver core fix above.
+# What was run and what was not is in powernv-hibernation-TESTING.txt here.
 # On a Blackbird (32 threads, v7.4 with Fedora's patches), patches 1-12 went
 # through 22 in-place test_resume cycles and ten hibernate, power off and
 # resume cycles through Petitboot from 2026-12-29 to 2027-01-02. What did
